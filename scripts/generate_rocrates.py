@@ -30,11 +30,12 @@ def generate_rocrate(skill_dir: Path) -> Path:
     meta = parse_frontmatter(skill_md)
     oc = meta.get("metadata", {}).get("openclaw", {})
 
-    crate = ROCrate()
+    # Pin to 1.1 until roc-validator fully supports validating RO-Crate 1.2.
+    crate = ROCrate(version="1.1")
     crate.name = meta.get("name", skill_dir.name)
     crate.description = meta.get("description", "")
-    crate.version = meta.get("version", "0.1.0")
     crate.license = meta.get("license", "MIT")
+    crate.root_dataset["version"] = meta.get("version", "0.1.0")
 
     if author_name := meta.get("author"):
         author = crate.add(Person(crate, "#author", {"name": author_name}))
