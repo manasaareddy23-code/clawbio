@@ -19,6 +19,11 @@ import pandas as pd
 from sklearn.decomposition import PCA
 
 from clawbio.common.report import write_result_json
+from clawbio.common.reproducibility import (
+    ReproCommand,
+    ReproPath,
+    write_portable_commands_sh,
+)
 
 
 DISCLAIMER = (
@@ -383,27 +388,70 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def write_repro_files(
+def repro_command_for_bundle(
     output_dir: Path,
-    counts_path: Path,
-    metadata_path: Path,
+    counts_path: "Path | None",
+    metadata_path: "Path | None",
     formula: str,
     contrast: str,
     backend: str,
+    min_count: int = 10,
+    min_samples: int = 2,
+    demo: bool = False,
+) -> ReproCommand:
+    """Build the structured ReproCommand for the rnaseq-de reproducibility bundle."""
+    if demo:
+        args = [
+            "--demo",
+            "--output", ReproPath(output_dir, anchor="output_dir"),
+        ]
+    else:
+        args = [
+            "--counts", ReproPath(counts_path, anchor="external"),
+            "--metadata", ReproPath(metadata_path, anchor="external"),
+            "--formula", formula,
+            "--contrast", contrast,
+            "--backend", backend,
+            "--min-count", str(min_count),
+            "--min-samples", str(min_samples),
+            "--output", ReproPath(output_dir, anchor="output_dir"),
+        ]
+    return ReproCommand(
+        script_path=Path("skills/rnaseq-de/rnaseq_de.py"),
+        args=args,
+        comment="Replay this ClawBio rnaseq-de run",
+    )
+
+
+def write_repro_files(
+    output_dir: Path,
+    counts_path: "Path | None",
+    metadata_path: "Path | None",
+    formula: str,
+    contrast: str,
+    backend: str,
+    min_count: int = 10,
+    min_samples: int = 2,
+    demo: bool = False,
 ) -> None:
     repro_dir = output_dir / "reproducibility"
     repro_dir.mkdir(parents=True, exist_ok=True)
 
-    commands = (
-        "python rnaseq_de.py "
-        f"--counts {counts_path} "
-        f"--metadata {metadata_path} "
-        f"--formula \"{formula}\" "
-        f"--contrast \"{contrast}\" "
-        f"--backend {backend} "
-        f"--output {output_dir}\n"
+    write_portable_commands_sh(
+        output_dir,
+        repro_command_for_bundle(
+            output_dir,
+            counts_path,
+            metadata_path,
+            formula,
+            contrast,
+            backend,
+            min_count=min_count,
+            min_samples=min_samples,
+            demo=demo,
+        ),
+        repo_root=PROJECT_ROOT,
     )
-    (repro_dir / "commands.sh").write_text(commands)
 
     env = """name: clawbio-rnaseq-de
 channels:
@@ -420,7 +468,8 @@ dependencies:
 
     checksums = []
     for path in [counts_path, metadata_path]:
-        checksums.append(f"{_sha256(path)}  {path.name}")
+        if path is not None and path.exists():
+            checksums.append(f"{_sha256(path)}  external/{path.name}")
     for path in sorted((output_dir / "tables").glob("*.csv")):
         checksums.append(f"{_sha256(path)}  tables/{path.name}")
     for path in sorted((output_dir / "figures").glob("*.png")):
@@ -503,6 +552,7 @@ def run_analysis(
     backend: str = "auto",
     min_count: int = 10,
     min_samples: int = 2,
+    demo: bool = False,
 ) -> dict:
     if output_dir.exists() and any(output_dir.iterdir()):
         raise FileExistsError(
@@ -544,7 +594,17 @@ def run_analysis(
     plot_volcano(de_results, output_dir / "figures" / "volcano.png")
     plot_ma(de_results, output_dir / "figures" / "ma_plot.png")
 
-    write_repro_files(output_dir, counts_path, metadata_path, formula, contrast, backend)
+    write_repro_files(
+        output_dir,
+        counts_path,
+        metadata_path,
+        formula,
+        contrast,
+        backend,
+        min_count=min_count,
+        min_samples=min_samples,
+        demo=demo,
+    )
     write_report(
         output_dir,
         n_samples=counts.shape[1],
@@ -641,6 +701,7 @@ def main() -> None:
         backend=args.backend,
         min_count=args.min_count,
         min_samples=args.min_samples,
+        demo=args.demo,
     )
 
     print(pd.Series(result).to_json(indent=2))

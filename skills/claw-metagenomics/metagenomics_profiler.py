@@ -25,6 +25,16 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from clawbio.common.reproducibility import (  # noqa: E402
+    ReproCommand,
+    ReproPath,
+    write_portable_commands_sh,
+)
+
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
@@ -884,6 +894,46 @@ Top pathway: {pw_name}
 # Reproducibility bundle
 # ---------------------------------------------------------------------------
 
+def repro_command_for_bundle(
+    output_dir: Path,
+    *,
+    args: argparse.Namespace,
+    is_demo: bool,
+) -> ReproCommand:
+    """Build the structured ReproCommand for the metagenomics reproducibility bundle."""
+    preflight = [
+        "kraken2 --version 2>/dev/null || echo 'WARNING: kraken2 not found'",
+        "bracken -v 2>/dev/null || echo 'WARNING: bracken not found'",
+        "rgi main --version 2>/dev/null || echo 'WARNING: rgi not found'",
+        "humann --version 2>/dev/null || echo 'WARNING: humann not found'",
+    ]
+    parts: list[str | ReproPath] = []
+    if is_demo:
+        parts.append("--demo")
+    else:
+        if getattr(args, "r1", None):
+            parts.extend(["--r1", ReproPath(args.r1, anchor="external")])
+        if getattr(args, "r2", None):
+            parts.extend(["--r2", ReproPath(args.r2, anchor="external")])
+        if getattr(args, "input", None):
+            parts.extend(["--input", ReproPath(args.input, anchor="external")])
+        if getattr(args, "skip_functional", False):
+            parts.append("--skip-functional")
+        if getattr(args, "kraken2_db", None):
+            parts.extend(["--kraken2-db", ReproPath(args.kraken2_db, anchor="external")])
+        if getattr(args, "humann_db", None):
+            parts.extend(["--humann-db", ReproPath(args.humann_db, anchor="external")])
+        if getattr(args, "read_length", DEFAULT_READ_LENGTH) != DEFAULT_READ_LENGTH:
+            parts.extend(["--read-length", str(args.read_length)])
+    parts.extend(["--output", ReproPath(output_dir, anchor="output_dir")])
+    return ReproCommand(
+        script_path=Path("skills/claw-metagenomics/metagenomics_profiler.py"),
+        args=parts,
+        comment="Replay this ClawBio metagenomics run",
+        preflight=preflight,
+    )
+
+
 def write_reproducibility_bundle(
     output_dir: Path,
     input_files: List[Path],
@@ -894,44 +944,12 @@ def write_reproducibility_bundle(
     repro_dir = output_dir / "reproducibility"
     repro_dir.mkdir(parents=True, exist_ok=True)
 
-    # commands.sh
-    if is_demo:
-        cmd_line = "python metagenomics_profiler.py --demo --output demo_report"
-    else:
-        parts = ["python metagenomics_profiler.py"]
-        if hasattr(args, "r1") and args.r1:
-            parts.append(f"--r1 {args.r1}")
-        if hasattr(args, "r2") and args.r2:
-            parts.append(f"--r2 {args.r2}")
-        if hasattr(args, "input") and args.input:
-            parts.append(f"--input {args.input}")
-        parts.append(f"--output {args.output}")
-        if hasattr(args, "skip_functional") and args.skip_functional:
-            parts.append("--skip-functional")
-        if hasattr(args, "kraken2_db") and args.kraken2_db:
-            parts.append(f"--kraken2-db {args.kraken2_db}")
-        if hasattr(args, "read_length") and args.read_length != DEFAULT_READ_LENGTH:
-            parts.append(f"--read-length {args.read_length}")
-        cmd_line = " \\\n    ".join(parts)
-
-    commands_sh = f"""#!/usr/bin/env bash
-# Reproducibility script — ClawBio Metagenomics Profiler
-# Generated: {datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")}
-
-set -euo pipefail
-
-# Verify tool versions
-kraken2 --version 2>/dev/null || echo "WARNING: kraken2 not found"
-bracken -v 2>/dev/null || echo "WARNING: bracken not found"
-rgi main --version 2>/dev/null || echo "WARNING: rgi not found"
-humann --version 2>/dev/null || echo "WARNING: humann not found"
-
-# Run pipeline
-{cmd_line}
-
-echo "Pipeline complete."
-"""
-    (repro_dir / "commands.sh").write_text(commands_sh, encoding="utf-8")
+    # commands.sh — portable wrapper anchored to REPO_ROOT and OUTPUT_DIR
+    write_portable_commands_sh(
+        output_dir,
+        repro_command_for_bundle(output_dir, args=args, is_demo=is_demo),
+        repo_root=_PROJECT_ROOT,
+    )
 
     # environment.yml
     env_yml = """name: clawbio-metagenomics

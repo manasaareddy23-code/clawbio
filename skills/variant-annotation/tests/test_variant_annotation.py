@@ -316,9 +316,26 @@ def test_write_reproducibility_bundle(tmp_path):
     commands_path = va.write_reproducibility_bundle(tmp_path, args, DEMO_VCF)
     text = commands_path.read_text()
     assert "--input" in text
-    assert str(DEMO_VCF) in text
-    assert "--batch-size 123" in text
-    assert "--cache-dir" in text
+    # Input inside repo is rendered as "$REPO_ROOT/skills/..." for portability
+    assert "synthetic_clinvar_panel.vcf" in text
+    assert "--batch-size" in text
+    assert "123" in text
+    assert "--cache-dir" not in text
+
+
+def test_write_reproducibility_bundle_uses_portable_wrapper(tmp_path):
+    args = argparse.Namespace(
+        demo=True,
+        assembly="GRCh38",
+        batch_size=50,
+        no_cache=False,
+        cache_dir=str(tmp_path / "cache"),
+    )
+    commands_path = va.write_reproducibility_bundle(tmp_path, args, DEMO_VCF)
+    text = commands_path.read_text()
+    assert 'find_repo_root_nearby "$OUTPUT_DIR"' in text
+    assert 'find_repo_root_nearby "$PWD"' in text
+    assert '"$REPO_ROOT/skills/variant-annotation/variant_annotation.py"' in text
 
 
 def test_run_pipeline_writes_expected_files(tmp_path, monkeypatch):

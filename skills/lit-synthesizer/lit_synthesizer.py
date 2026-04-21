@@ -23,6 +23,18 @@ import urllib.request
 import urllib.parse
 import xml.etree.ElementTree as ET
 
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from clawbio.common import (
+    ReproCommand,
+    ReproPath,
+    write_checksums,
+    write_environment_yml,
+    write_portable_commands_sh,
+)
+
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 PUBMED_SEARCH_URL = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
@@ -226,8 +238,21 @@ def build_citation_graph(papers: list[dict]) -> dict:
 
 # ── Report generation ──────────────────────────────────────────────────────────
 
-def generate_report(query: str, papers: list[dict], graph: dict, output_dir: Path) -> None:
-    """Write the full markdown report, JSON results, CSV table, and reproducibility bundle."""
+def generate_report(
+    query: str,
+    papers: list[dict],
+    graph: dict,
+    output_dir: Path,
+    *,
+    is_demo: bool = False,
+    max_results: int = MAX_RESULTS,
+) -> None:
+    """Write the full markdown report, JSON results, CSV table, and reproducibility bundle.
+
+    Args:
+        max_results: Number of PubMed results used in the search; serialized into
+            the replay command so the bundle can reproduce the same result count.
+    """
     output_dir.mkdir(parents=True, exist_ok=True)
     (output_dir / "tables").mkdir(exist_ok=True)
     (output_dir / "reproducibility").mkdir(exist_ok=True)
@@ -336,55 +361,37 @@ def generate_report(query: str, papers: list[dict], graph: dict, output_dir: Pat
 
 
     # ── reproducibility bundle ──
-    commands = f"""#!/usr/bin/env bash
-# ClawBio Lit Synthesizer — portable reproducibility bundle
-# Generated: {now}
-# Query: {query}
-#
-# How to replay:
-#   bash reproducibility/commands.sh
-# from anywhere inside the repository clone.
-
-set -euo pipefail
-
-# ── Locate repo root ──────────────────────────────────────────────────────────
-SCRIPT_DIR="$(cd "$(dirname "${{BASH_SOURCE[0]}}")" && pwd)"
-REPO_ROOT="$SCRIPT_DIR"
-while [[ ! -d "$REPO_ROOT/skills" && "$REPO_ROOT" != "/" ]]; do
-  REPO_ROOT="$(dirname "$REPO_ROOT")"
-done
-if [[ ! -d "$REPO_ROOT/skills" ]]; then
-  echo "ERROR: Could not locate repo root (no skills/ directory found)" >&2
-  exit 1
-fi
-
-# ── Replay command ────────────────────────────────────────────────────────────
-python "$REPO_ROOT/skills/lit-synthesizer/lit_synthesizer.py" \\
-    --query "{query}" \\
-    --output "./report"
-"""
-    (output_dir / "reproducibility" / "commands.sh").write_text(commands)
-
-    env_yml = f"""name: clawbio-lit-synthesizer
-channels:
-  - defaults
-dependencies:
-  - python=3.11
-  - pip
-  - pip:
-    - biopython>=1.83
-# Generated: {now}
-"""
-    (output_dir / "reproducibility" / "environment.yml").write_text(env_yml)
-
-    # ── SHA-256 checksums ──
-    checksums = {}
-    for fpath in output_dir.rglob("*"):
-        if fpath.is_file() and "checksums" not in fpath.name:
-            h = hashlib.sha256(fpath.read_bytes()).hexdigest()
-            checksums[str(fpath.relative_to(output_dir))] = h
-    checksum_lines = "\n".join(f"{h}  {f}" for f, h in checksums.items())
-    (output_dir / "reproducibility" / "checksums.sha256").write_text(checksum_lines)
+    write_portable_commands_sh(
+        output_dir,
+        ReproCommand(
+            script_path=Path("skills/lit-synthesizer/lit_synthesizer.py"),
+            args=(
+                ["--demo", "--output", ReproPath(output_dir, anchor="output_dir")]
+                if is_demo
+                else ["--query", query, "--max", str(max_results), "--output", ReproPath(output_dir, anchor="output_dir")]
+            ),
+            comment=f"ClawBio Lit Synthesizer reproducibility bundle | Generated: {now} | Query: {query}",
+        ),
+        repo_root=_PROJECT_ROOT,
+    )
+    write_environment_yml(
+        output_dir,
+        env_name="clawbio-lit-synthesizer",
+        pip_deps=["biopython>=1.83"],
+        python_version="3.11",
+    )
+    write_checksums(
+        [
+            report_path,
+            results_path,
+            graph_path,
+            csv_path,
+            output_dir / "reproducibility" / "commands.sh",
+            output_dir / "reproducibility" / "environment.yml",
+        ],
+        output_dir,
+        anchor=output_dir,
+    )
 
     print(f"\n✅ Report written to: {output_dir}/report.md")
     print(f"📄 {len(papers)} papers | 📊 Citation graph: {len(graph['nodes'])} nodes, {len(graph['edges'])} edges")
@@ -434,7 +441,7 @@ def main() -> None:
     graph = build_citation_graph(papers)
 
     print("📝 Generating report …")
-    generate_report(query, papers, graph, output_dir)
+    generate_report(query, papers, graph, output_dir, is_demo=args.demo, max_results=args.max)
 
 
 if __name__ == "__main__":

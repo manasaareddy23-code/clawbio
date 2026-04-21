@@ -17,7 +17,10 @@ from rnaseq_de import (
     parse_contrast,
     parse_formula_terms,
     run_analysis,
+    repro_command_for_bundle,
+    write_repro_files,
 )
+from clawbio.common.reproducibility import ReproPath
 
 
 HERE = Path(__file__).resolve().parent.parent
@@ -147,3 +150,156 @@ def test_pydeseq2_reports_lfc_shrinkage(tmp_path):
     assert result_data["summary"]["backend_used"] == "pydeseq2"
     assert result_data["summary"]["lfc_shrinkage_applied"] is True
     assert result_data["summary"]["lfc_shrinkage_coeff"].startswith("condition[")
+
+
+# ---------------------------------------------------------------------------
+# Reproducibility bundle
+# ---------------------------------------------------------------------------
+
+
+class TestReproCommandForBundle:
+    def test_script_path_is_repo_relative(self, tmp_path):
+        cmd = repro_command_for_bundle(
+            tmp_path / "out", tmp_path / "counts.csv", tmp_path / "meta.csv",
+            "~ condition", "condition,treated,control", "auto",
+        )
+        assert cmd.script_path == Path("skills/rnaseq-de/rnaseq_de.py")
+
+    def test_counts_is_external_anchored(self, tmp_path):
+        cmd = repro_command_for_bundle(
+            tmp_path / "out", tmp_path / "counts.csv", tmp_path / "meta.csv",
+            "~ condition", "condition,treated,control", "auto",
+        )
+        idx = cmd.args.index("--counts") + 1
+        assert isinstance(cmd.args[idx], ReproPath)
+        assert cmd.args[idx].anchor == "external"
+
+    def test_metadata_is_external_anchored(self, tmp_path):
+        cmd = repro_command_for_bundle(
+            tmp_path / "out", tmp_path / "counts.csv", tmp_path / "meta.csv",
+            "~ condition", "condition,treated,control", "auto",
+        )
+        idx = cmd.args.index("--metadata") + 1
+        assert isinstance(cmd.args[idx], ReproPath)
+        assert cmd.args[idx].anchor == "external"
+
+    def test_output_is_output_dir_anchored(self, tmp_path):
+        cmd = repro_command_for_bundle(
+            tmp_path / "out", tmp_path / "counts.csv", tmp_path / "meta.csv",
+            "~ condition", "condition,treated,control", "auto",
+        )
+        idx = cmd.args.index("--output") + 1
+        assert isinstance(cmd.args[idx], ReproPath)
+        assert cmd.args[idx].anchor == "output_dir"
+
+    def test_non_default_filtering_params_are_serialized(self, tmp_path):
+        cmd = repro_command_for_bundle(
+            tmp_path / "out", tmp_path / "counts.csv", tmp_path / "meta.csv",
+            "~ condition", "condition,treated,control", "auto",
+            min_count=25, min_samples=4,
+        )
+        flat = [a for a in cmd.args if isinstance(a, str)]
+        assert flat[flat.index("--min-count") + 1] == "25"
+        assert flat[flat.index("--min-samples") + 1] == "4"
+
+
+class TestWriteReproFiles:
+    def _write(self, tmp_path):
+        out = tmp_path / "run"
+        out.mkdir()
+        (tmp_path / "counts.csv").write_text("gene,s1\nTP53,10\n")
+        (tmp_path / "meta.csv").write_text("sample,condition\ns1,treated\n")
+        write_repro_files(
+            out, tmp_path / "counts.csv", tmp_path / "meta.csv",
+            "~ condition", "condition,treated,control", "auto",
+        )
+        return out
+
+    def test_creates_commands_sh(self, tmp_path):
+        out = self._write(tmp_path)
+        assert (out / "reproducibility" / "commands.sh").exists()
+
+    def test_script_invoked_via_repo_root(self, tmp_path):
+        out = self._write(tmp_path)
+        cmd = (out / "reproducibility" / "commands.sh").read_text()
+        assert '"$REPO_ROOT/skills/rnaseq-de/rnaseq_de.py"' in cmd
+        assert "python rnaseq_de.py" not in cmd
+
+    def test_portable_header_variables(self, tmp_path):
+        out = self._write(tmp_path)
+        cmd = (out / "reproducibility" / "commands.sh").read_text()
+        assert '_clawbio_resolve_script' in cmd
+        assert 'REPO_ROOT="${CLAWBIO_REPO_ROOT:-$(' in cmd
+        assert 'find_repo_root "$OUTPUT_DIR"' in cmd
+        assert 'find_repo_root "$PWD"' in cmd
+
+    def test_output_uses_output_dir_variable(self, tmp_path):
+        out = self._write(tmp_path)
+        cmd = (out / "reproducibility" / "commands.sh").read_text()
+        assert '"$OUTPUT_DIR"' in cmd
+        assert str(out.resolve()) not in cmd
+
+    def test_external_inputs_annotated(self, tmp_path):
+        out = self._write(tmp_path)
+        cmd = (out / "reproducibility" / "commands.sh").read_text()
+        assert "# NOTE: external path" in cmd
+
+    def test_non_default_filtering_params_written(self, tmp_path):
+        out = tmp_path / "run"
+        out.mkdir()
+        (tmp_path / "counts.csv").write_text("gene,s1\nTP53,10\n")
+        (tmp_path / "meta.csv").write_text("sample,condition\ns1,treated\n")
+        write_repro_files(
+            out,
+            tmp_path / "counts.csv",
+            tmp_path / "meta.csv",
+            "~ condition",
+            "condition,treated,control",
+            "auto",
+            min_count=25,
+            min_samples=4,
+        )
+        cmd = (out / "reproducibility" / "commands.sh").read_text()
+        assert "--min-count \\\n  25 \\" in cmd
+        assert "--min-samples \\\n  4 \\" in cmd
+
+    def test_demo_mode_uses_demo_flag(self, tmp_path):
+        out = tmp_path / "run"
+        out.mkdir()
+        write_repro_files(out, None, None, "", "", "auto", demo=True)
+        cmd = (out / "reproducibility" / "commands.sh").read_text()
+        assert "--demo" in cmd
+
+    def test_demo_mode_no_hardcoded_paths(self, tmp_path):
+        out = tmp_path / "run"
+        out.mkdir()
+        write_repro_files(out, None, None, "", "", "auto", demo=True)
+        cmd = (out / "reproducibility" / "commands.sh").read_text()
+        assert "--counts" not in cmd
+        assert "--metadata" not in cmd
+
+    def test_checksums_do_not_embed_absolute_input_paths(self, tmp_path):
+        out = self._write(tmp_path)
+        text = (out / "reproducibility" / "checksums.sha256").read_text()
+        counts_path = tmp_path / "counts.csv"
+        metadata_path = tmp_path / "meta.csv"
+        assert str(counts_path.resolve()) not in text
+        assert str(metadata_path.resolve()) not in text
+        assert f"external/{counts_path.name}" in text
+        assert f"external/{metadata_path.name}" in text
+
+
+class TestReproCommandForBundleDemo:
+    def test_demo_flag_present(self, tmp_path):
+        cmd = repro_command_for_bundle(
+            tmp_path / "out", None, None, "", "", "auto", demo=True,
+        )
+        assert "--demo" in cmd.args
+
+    def test_demo_no_counts_metadata(self, tmp_path):
+        cmd = repro_command_for_bundle(
+            tmp_path / "out", None, None, "", "", "auto", demo=True,
+        )
+        flat = [a for a in cmd.args if isinstance(a, str)]
+        assert "--counts" not in flat
+        assert "--metadata" not in flat

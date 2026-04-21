@@ -17,6 +17,7 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 from clawbio.common.checksums import sha256_file
+from clawbio.common.reproducibility import ReproCommand, ReproPath, write_portable_commands_sh
 from clawbio.common.report import (
     generate_report_footer,
     generate_report_header,
@@ -213,27 +214,33 @@ def write_reproducibility_bundle(
     repro_dir = output_dir / "reproducibility"
     repro_dir.mkdir(parents=True, exist_ok=True)
 
-    commands = [
-        "#!/usr/bin/env bash",
-        "# Reproduce this Illumina bundle import",
-        f"# Date: {datetime.now(timezone.utc).isoformat()}",
-    ]
+    cmd_args: list[str | ReproPath] = []
     if demo:
-        commands.append(f"python clawbio.py run {SKILL_ALIAS} --demo --output {shlex.quote(str(output_dir))}")
+        cmd_args.extend(["--demo", "--output", ReproPath(output_dir, anchor="output_dir")])
     else:
-        parts = [
-            f"python clawbio.py run {SKILL_ALIAS}",
-            f"--input {shlex.quote(str(bundle.bundle_dir))}",
-            f"--output {shlex.quote(str(output_dir))}",
-        ]
+        cmd_args.extend(
+            [
+                "--input",
+                ReproPath(bundle.bundle_dir, anchor="external"),
+                "--output",
+                ReproPath(output_dir, anchor="output_dir"),
+            ]
+        )
         if metadata_provider:
-            parts.append(f"--metadata-provider {metadata_provider}")
+            cmd_args.extend(["--metadata-provider", metadata_provider])
         if ica_project_id:
-            parts.append(f"--ica-project-id {shlex.quote(ica_project_id)}")
+            cmd_args.extend(["--ica-project-id", ica_project_id])
         if ica_run_id:
-            parts.append(f"--ica-run-id {shlex.quote(ica_run_id)}")
-        commands.append(" ".join(parts))
-    (repro_dir / "commands.sh").write_text("\n".join(commands) + "\n", encoding="utf-8")
+            cmd_args.extend(["--ica-run-id", ica_run_id])
+    write_portable_commands_sh(
+        output_dir,
+        ReproCommand(
+            script_path=Path("skills/illumina-bridge/illumina_bridge.py"),
+            args=cmd_args,
+            comment="Reproduce this Illumina bundle import",
+        ),
+        repo_root=_PROJECT_ROOT,
+    )
 
     env_yaml = [
         f"skill: {SKILL_NAME}",

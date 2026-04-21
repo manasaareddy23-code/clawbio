@@ -9,17 +9,21 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 
 import pytest
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
-
-# We need to be able to import the bridge module
-import sys
 sys.path.insert(0, str(SKILL_DIR))
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[3]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
 import galaxy_bridge  # noqa: E402
+from clawbio.common.reproducibility import ReproPath  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -259,3 +263,66 @@ class TestReportWriter:
         rp = galaxy_bridge.write_report(tmp_output, "fastqc", result)
         content = rp.read_text()
         assert "successfully" in content
+
+
+# ---------------------------------------------------------------------------
+# Reproducibility bundle
+# ---------------------------------------------------------------------------
+
+
+class TestReproCommandForBundle:
+    def test_script_path_is_repo_relative(self, tmp_output):
+        cmd = galaxy_bridge.repro_command_for_bundle(tmp_output, tool_id="fastqc", input_path=None, demo=True)
+        assert cmd.script_path == Path("skills/galaxy-bridge/galaxy_bridge.py")
+
+    def test_demo_mode_uses_demo_flag(self, tmp_output):
+        cmd = galaxy_bridge.repro_command_for_bundle(tmp_output, tool_id="fastqc", input_path=None, demo=True)
+        assert "--demo" in cmd.args
+
+    def test_run_mode_uses_run_flag(self, tmp_output):
+        cmd = galaxy_bridge.repro_command_for_bundle(
+            tmp_output, tool_id="fastqc/0.74", input_path=tmp_output / "reads.fq", demo=False
+        )
+        assert "--run" in cmd.args
+
+    def test_input_is_external_anchored(self, tmp_output):
+        cmd = galaxy_bridge.repro_command_for_bundle(
+            tmp_output, tool_id="fastqc", input_path=tmp_output / "reads.fq", demo=False
+        )
+        idx = cmd.args.index("--input") + 1
+        assert isinstance(cmd.args[idx], ReproPath)
+        assert cmd.args[idx].anchor == "external"
+
+    def test_output_is_output_dir_anchored(self, tmp_output):
+        cmd = galaxy_bridge.repro_command_for_bundle(tmp_output, tool_id="fastqc", input_path=None, demo=True)
+        idx = cmd.args.index("--output") + 1
+        assert isinstance(cmd.args[idx], ReproPath)
+        assert cmd.args[idx].anchor == "output_dir"
+
+
+class TestDemoReproducibility:
+    def test_commands_sh_is_portable(self, tmp_output):
+        galaxy_bridge.run_demo(tmp_output)
+        cmd = (tmp_output / "reproducibility" / "commands.sh").read_text()
+        assert '"$REPO_ROOT/skills/galaxy-bridge/galaxy_bridge.py"' in cmd
+        assert "python galaxy_bridge.py --demo" not in cmd
+
+    def test_portable_header_variables(self, tmp_output):
+        galaxy_bridge.run_demo(tmp_output)
+        cmd = (tmp_output / "reproducibility" / "commands.sh").read_text()
+        assert '_clawbio_resolve_script' in cmd
+        assert 'REPO_ROOT="${CLAWBIO_REPO_ROOT:-$(' in cmd
+        assert 'find_repo_root "$OUTPUT_DIR"' in cmd
+        assert 'find_repo_root "$PWD"' in cmd
+
+    def test_output_uses_output_dir_variable(self, tmp_output):
+        galaxy_bridge.run_demo(tmp_output)
+        cmd = (tmp_output / "reproducibility" / "commands.sh").read_text()
+        assert '"$OUTPUT_DIR"' in cmd
+        assert str(tmp_output.resolve()) not in cmd
+
+    def test_commands_sh_is_executable(self, tmp_output):
+        import stat
+        galaxy_bridge.run_demo(tmp_output)
+        path = tmp_output / "reproducibility" / "commands.sh"
+        assert path.stat().st_mode & stat.S_IXUSR

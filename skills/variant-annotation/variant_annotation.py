@@ -8,7 +8,6 @@ import csv
 import hashlib
 import importlib
 import json
-import shlex
 import sys
 import time
 from collections import Counter
@@ -28,6 +27,7 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 from clawbio.common.checksums import sha256_file
+from clawbio.common.reproducibility import ReproCommand, ReproPath, write_portable_commands_sh
 from clawbio.common.report import (
     DISCLAIMER,
     generate_report_footer,
@@ -1451,29 +1451,28 @@ def write_reproducibility_bundle(
     repro_dir = output_dir / "reproducibility"
     repro_dir.mkdir(parents=True, exist_ok=True)
 
-    parts = ["python", Path(__file__).name]
+    cmd_args: list[str | ReproPath] = []
     if args.demo:
-        parts.append("--demo")
+        cmd_args.append("--demo")
     else:
-        parts.extend(["--input", str(input_path)])
-    parts.extend(["--output", str(output_dir)])
-    parts.extend(["--assembly", args.assembly, "--batch-size", str(args.batch_size)])
+        cmd_args.extend(["--input", ReproPath(input_path, anchor="external")])
+    cmd_args.extend(["--output", ReproPath(output_dir, anchor="output_dir")])
+    cmd_args.extend(["--assembly", args.assembly, "--batch-size", str(args.batch_size)])
     if args.no_cache:
-        parts.append("--no-cache")
-    elif args.cache_dir:
-        parts.extend(["--cache-dir", str(args.cache_dir)])
+        cmd_args.append("--no-cache")
 
-    commands_path = repro_dir / "commands.sh"
-    command_text = (
-        "#!/usr/bin/env bash\n"
-        f"# Generated: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}\n"
-        f"{' '.join(shlex.quote(part) for part in parts)}\n"
+    # Cache location affects performance and local storage usage, not the scientific
+    # result. We intentionally omit --cache-dir from commands.sh to avoid embedding
+    # machine-specific paths such as ~/.clawbio/... in reproducibility bundles.
+    return write_portable_commands_sh(
+        output_dir,
+        ReproCommand(
+            script_path=Path("skills/variant-annotation/variant_annotation.py"),
+            args=cmd_args,
+            comment=f"Generated: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
+        ),
+        repo_root=_PROJECT_ROOT,
     )
-    commands_path.write_text(command_text)
-
-    root_commands_path = output_dir / "commands.sh"
-    root_commands_path.write_text(command_text)
-    return commands_path
 
 
 def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:

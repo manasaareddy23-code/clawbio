@@ -111,7 +111,42 @@ def test_generate_report_and_demo_outputs(tmp_path: Path):
     assert repro_cmd.exists()
     assert repro_env.exists()
 
+    commands_text = repro_cmd.read_text(encoding="utf-8")
+    assert '_clawbio_resolve_script' in commands_text
+    assert '"$REPO_ROOT/skills/seq-wrangler/seq_wrangler.py"' in commands_text
+    assert '--demo' in commands_text
+    assert '"$OUTPUT_DIR"' in commands_text
+    assert str(tmp_path) not in commands_text
+
     data = json.loads(summary.read_text(encoding="utf-8"))
     assert isinstance(data, list)
     assert len(data) == 2
     assert data[0]["sample"] in {"CTRL_REP1", "TREAT_REP1"}
+
+
+def test_write_reproducibility_bundle_preserves_sample_name(tmp_path: Path):
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    args = types.SimpleNamespace(
+        samplesheet=None,
+        r1=str(tmp_path / "reads_R1.fastq.gz"),
+        r2=None,
+        sample_name="PATIENT_01",
+        index=str(tmp_path / "index"),
+        aligner="bwa",
+        genome_build="GRCh38",
+        threads=2,
+        mapq=20,
+        remove_duplicates=False,
+        trim=False,
+        run_fastqc=False,
+        keep_sam=False,
+        run_multiqc=False,
+        output=str(output_dir),
+    )
+
+    sw.write_reproducibility_bundle(output_dir, [tmp_path / "reads_R1.fastq.gz"], args, is_demo=False)
+    commands_text = (output_dir / "reproducibility" / "commands.sh").read_text(encoding="utf-8")
+
+    assert "--sample-name" in commands_text
+    assert "PATIENT_01" in commands_text

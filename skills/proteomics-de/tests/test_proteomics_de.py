@@ -19,7 +19,10 @@ from proteomics_de import (
     run_pca,
     _bh_fdr,
     run_differential_expression,
+    repro_command_for_bundle,
+    write_repro_files,
 )
+from clawbio.common.reproducibility import ReproPath
 
 
 # ---------------------------------------------------------------------------
@@ -264,3 +267,110 @@ class TestDownShiftImputation:
         log_matrix = log2_transform(matrix)
         result = down_shift_imputation(log_matrix)
         assert result.shape == log_matrix.shape
+
+
+# ---------------------------------------------------------------------------
+# Reproducibility bundle
+# ---------------------------------------------------------------------------
+
+def _make_repro_args(tmp_path):
+    """Return typical arguments for repro_command_for_bundle."""
+    return dict(
+        output_dir=tmp_path / "out",
+        input_path=tmp_path / "data.txt",
+        input_type="maxquant",
+        metadata_path=tmp_path / "meta.csv",
+        contrast="treated,control",
+        s0=0.1,
+        fdr=0.05,
+        ttest_df=3,
+        imputation_shift=1.8,
+        imputation_scale=0.3,
+    )
+
+
+class TestReproCommandForBundle:
+    def test_script_path_is_repo_relative(self, tmp_path):
+        cmd = repro_command_for_bundle(**_make_repro_args(tmp_path))
+        assert cmd.script_path == Path("skills/proteomics-de/proteomics_de.py")
+
+    def test_input_is_external_anchored(self, tmp_path):
+        cmd = repro_command_for_bundle(**_make_repro_args(tmp_path))
+        idx = cmd.args.index("--input") + 1
+        assert isinstance(cmd.args[idx], ReproPath)
+        assert cmd.args[idx].anchor == "external"
+
+    def test_metadata_is_external_anchored(self, tmp_path):
+        cmd = repro_command_for_bundle(**_make_repro_args(tmp_path))
+        idx = cmd.args.index("--metadata") + 1
+        assert isinstance(cmd.args[idx], ReproPath)
+        assert cmd.args[idx].anchor == "external"
+
+    def test_output_is_output_dir_anchored(self, tmp_path):
+        cmd = repro_command_for_bundle(**_make_repro_args(tmp_path))
+        idx = cmd.args.index("--output") + 1
+        assert isinstance(cmd.args[idx], ReproPath)
+        assert cmd.args[idx].anchor == "output_dir"
+
+    def test_all_flags_present(self, tmp_path):
+        cmd = repro_command_for_bundle(**_make_repro_args(tmp_path))
+        flat = [a for a in cmd.args if isinstance(a, str)]
+        assert "--input-type" in flat
+        assert "--contrast" in flat
+        assert "--s0" in flat
+        assert "--fdr" in flat
+        assert "--ttest-df" in flat
+
+
+class TestWriteReproFiles:
+    def _write(self, tmp_path):
+        out = tmp_path / "run"
+        out.mkdir()
+        kw = _make_repro_args(tmp_path)
+        kw["output_dir"] = out
+        write_repro_files(**kw)
+        return out
+
+    def test_creates_commands_sh(self, tmp_path):
+        out = self._write(tmp_path)
+        assert (out / "reproducibility" / "commands.sh").exists()
+
+    def test_commands_sh_is_executable(self, tmp_path):
+        import stat
+        out = self._write(tmp_path)
+        path = out / "reproducibility" / "commands.sh"
+        assert path.stat().st_mode & stat.S_IXUSR
+
+    def test_script_invoked_via_repo_root(self, tmp_path):
+        out = self._write(tmp_path)
+        cmd = (out / "reproducibility" / "commands.sh").read_text()
+        assert '"$REPO_ROOT/skills/proteomics-de/proteomics_de.py"' in cmd
+        assert "python proteomics_de.py" not in cmd
+
+    def test_portable_header_variables(self, tmp_path):
+        out = self._write(tmp_path)
+        cmd = (out / "reproducibility" / "commands.sh").read_text()
+        assert '_clawbio_resolve_script' in cmd
+        assert 'OUTPUT_DIR="${CLAWBIO_OUTPUT_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"' in cmd
+        assert 'REPO_ROOT="${CLAWBIO_REPO_ROOT:-$(' in cmd
+        assert 'find_repo_root "$OUTPUT_DIR"' in cmd
+        assert 'find_repo_root "$PWD"' in cmd
+
+    def test_output_uses_output_dir_variable(self, tmp_path):
+        out = self._write(tmp_path)
+        cmd = (out / "reproducibility" / "commands.sh").read_text()
+        assert '"$OUTPUT_DIR"' in cmd
+        assert str(out.resolve()) not in cmd
+
+    def test_external_paths_annotated(self, tmp_path):
+        out = self._write(tmp_path)
+        cmd = (out / "reproducibility" / "commands.sh").read_text()
+        assert "# NOTE: external path" in cmd
+
+    def test_creates_environment_yml(self, tmp_path):
+        out = self._write(tmp_path)
+        assert (out / "reproducibility" / "environment.yml").exists()
+
+    def test_creates_checksums_sha256(self, tmp_path):
+        out = self._write(tmp_path)
+        assert (out / "reproducibility" / "checksums.sha256").exists()

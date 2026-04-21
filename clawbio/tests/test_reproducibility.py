@@ -1,5 +1,8 @@
-"""Tests for clawbio.common.reproducibility — write_checksums and write_environment_yml."""
+"""Tests for clawbio.common.reproducibility helpers."""
 
+import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -8,7 +11,14 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 from clawbio.common.checksums import sha256_file
-from clawbio.common.reproducibility import write_checksums, write_environment_yml, write_commands_sh
+from clawbio.common.reproducibility import (
+    ReproCommand,
+    ReproPath,
+    write_checksums,
+    write_commands_sh,
+    write_environment_yml,
+    write_portable_commands_sh,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -214,3 +224,500 @@ class TestWriteCommandsSh:
         write_commands_sh(tmp_path, "python skill.py")
         mode = (tmp_path / "reproducibility" / "commands.sh").stat().st_mode
         assert mode & stat.S_IXUSR, "owner execute bit not set"
+
+
+# ---------------------------------------------------------------------------
+# TestWritePortableCommandsSh
+# ---------------------------------------------------------------------------
+
+
+class TestWritePortableCommandsSh:
+    def test_creates_commands_sh(self, tmp_path):
+        """write_portable_commands_sh creates reproducibility/commands.sh."""
+        command = ReproCommand(
+            script_path=Path("skills/cell-detection/cell_detection.py"),
+            args=["--demo", "--output", ReproPath(tmp_path, anchor="output_dir")],
+        )
+        write_portable_commands_sh(tmp_path, command, repo_root=tmp_path)
+        assert (tmp_path / "reproducibility" / "commands.sh").exists()
+
+    def test_returns_path(self, tmp_path):
+        """Returns the path of the written commands.sh."""
+        command = ReproCommand(
+            script_path=Path("skills/cell-detection/cell_detection.py"),
+            args=["--demo", "--output", ReproPath(tmp_path, anchor="output_dir")],
+        )
+        result = write_portable_commands_sh(tmp_path, command, repo_root=tmp_path)
+        assert result == tmp_path / "reproducibility" / "commands.sh"
+
+    def test_creates_reproducibility_dir_if_missing(self, tmp_path):
+        """reproducibility/ is created automatically."""
+        command = ReproCommand(
+            script_path=Path("skills/cell-detection/cell_detection.py"),
+            args=["--demo", "--output", ReproPath(tmp_path, anchor="output_dir")],
+        )
+        assert not (tmp_path / "reproducibility").exists()
+        write_portable_commands_sh(tmp_path, command, repo_root=tmp_path)
+        assert (tmp_path / "reproducibility").exists()
+
+    def test_contains_portable_wrapper_variables(self, tmp_path):
+        """Portable commands.sh defines SCRIPT_DIR, OUTPUT_DIR, and REPO_ROOT."""
+        repo_root = tmp_path / "repo"
+        (repo_root / "skills" / "cell-detection").mkdir(parents=True)
+        (repo_root / "clawbio.py").write_text("")
+        command = ReproCommand(
+            script_path=repo_root / "skills" / "cell-detection" / "cell_detection.py",
+            args=["--demo", "--output", ReproPath(tmp_path, anchor="output_dir")],
+        )
+        write_portable_commands_sh(tmp_path, command, repo_root=repo_root)
+        text = (tmp_path / "reproducibility" / "commands.sh").read_text()
+        assert '_clawbio_resolve_script' in text
+        assert 'SCRIPT_DIR="$(cd "$(dirname "$(_clawbio_resolve_script "${BASH_SOURCE[0]}")")" && pwd)"' in text
+        assert 'OUTPUT_DIR="${CLAWBIO_OUTPUT_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"' in text
+        assert 'REPO_ROOT="${CLAWBIO_REPO_ROOT:-$(' in text
+        assert 'find_repo_root "$OUTPUT_DIR"' in text
+        assert 'find_repo_root_nearby "$OUTPUT_DIR"' in text
+        assert 'find_repo_root "$PWD"' in text
+        assert 'find_repo_root_nearby "$PWD"' in text
+
+    def test_renders_script_via_repo_root(self, tmp_path):
+        """Skill script path is rendered through $REPO_ROOT."""
+        repo_root = tmp_path / "repo"
+        (repo_root / "skills" / "cell-detection").mkdir(parents=True)
+        (repo_root / "clawbio.py").write_text("")
+        command = ReproCommand(
+            script_path=Path("skills/cell-detection/cell_detection.py"),
+            args=["--demo", "--output", ReproPath(tmp_path, anchor="output_dir")],
+        )
+        write_portable_commands_sh(tmp_path, command, repo_root=repo_root)
+        text = (tmp_path / "reproducibility" / "commands.sh").read_text()
+        assert '"${CLAWBIO_PYTHON:-python3}" \\\n  "$REPO_ROOT/skills/cell-detection/cell_detection.py"' in text
+
+    def test_renders_output_dir_via_output_dir_variable(self, tmp_path):
+        """Output arguments are rendered through $OUTPUT_DIR."""
+        repo_root = tmp_path / "repo"
+        (repo_root / "skills" / "cell-detection").mkdir(parents=True)
+        (repo_root / "clawbio.py").write_text("")
+        output_dir = tmp_path / "run"
+        output_dir.mkdir()
+        command = ReproCommand(
+            script_path=Path("skills/cell-detection/cell_detection.py"),
+            args=["--output", ReproPath(output_dir, anchor="output_dir")],
+        )
+        write_portable_commands_sh(output_dir, command, repo_root=repo_root)
+        text = (output_dir / "reproducibility" / "commands.sh").read_text()
+        assert '--output \\\n  "$OUTPUT_DIR"' in text
+        assert str(output_dir) not in text
+
+    def test_quotes_literal_arguments_with_spaces(self, tmp_path):
+        """Literal arguments containing spaces are shell-quoted safely."""
+        repo_root = tmp_path / "repo"
+        (repo_root / "skills" / "lit-synthesizer").mkdir(parents=True)
+        (repo_root / "clawbio.py").write_text("")
+        command = ReproCommand(
+            script_path=Path("skills/lit-synthesizer/lit_synthesizer.py"),
+            args=["--query", "type 2 diabetes", "--output", ReproPath(tmp_path, anchor="output_dir")],
+        )
+        write_portable_commands_sh(tmp_path, command, repo_root=repo_root)
+        text = (tmp_path / "reproducibility" / "commands.sh").read_text()
+        assert "'type 2 diabetes'" in text
+
+    def test_renders_repo_root_anchored_input(self, tmp_path):
+        """Inputs inside the repo are rendered relative to $REPO_ROOT."""
+        repo_root = tmp_path / "repo"
+        input_path = repo_root / "examples" / "demo.fastq.gz"
+        input_path.parent.mkdir(parents=True)
+        input_path.write_text("demo")
+        (repo_root / "skills" / "seq-wrangler").mkdir(parents=True)
+        (repo_root / "clawbio.py").write_text("")
+        command = ReproCommand(
+            script_path=Path("skills/seq-wrangler/seq_wrangler.py"),
+            args=["--input", ReproPath(input_path, anchor="repo_root"), "--output", ReproPath(tmp_path, anchor="output_dir")],
+        )
+        write_portable_commands_sh(tmp_path, command, repo_root=repo_root)
+        text = (tmp_path / "reproducibility" / "commands.sh").read_text()
+        assert '"$REPO_ROOT/examples/demo.fastq.gz"' in text
+
+    def test_preserves_external_paths_and_adds_warning(self, tmp_path):
+        """External paths are preserved and documented explicitly."""
+        repo_root = tmp_path / "repo"
+        (repo_root / "skills" / "cell-detection").mkdir(parents=True)
+        (repo_root / "clawbio.py").write_text("")
+        command = ReproCommand(
+            script_path=Path("skills/cell-detection/cell_detection.py"),
+            args=["--input", ReproPath("/tmp/input file.tif", anchor="external"), "--output", ReproPath(tmp_path, anchor="output_dir")],
+        )
+        write_portable_commands_sh(tmp_path, command, repo_root=repo_root)
+        text = (tmp_path / "reproducibility" / "commands.sh").read_text()
+        assert "# External paths" in text
+        assert "# NOTE: external path captured at bundle generation time: /tmp/input file.tif" in text
+        assert "'/tmp/input file.tif'" in text
+
+    def test_preserves_relative_external_paths_verbatim(self, tmp_path):
+        """Relative external paths must not be rebound to repo_root."""
+        repo_root = tmp_path / "repo"
+        (repo_root / "skills" / "cell-detection").mkdir(parents=True)
+        (repo_root / "clawbio.py").write_text("")
+        command = ReproCommand(
+            script_path=Path("skills/cell-detection/cell_detection.py"),
+            args=["--input", ReproPath("../data/input file.tif", anchor="external")],
+        )
+        write_portable_commands_sh(tmp_path, command, repo_root=repo_root)
+        text = (tmp_path / "reproducibility" / "commands.sh").read_text()
+        assert '"$REPO_ROOT/../data/input file.tif"' not in text
+        assert "'../data/input file.tif'" in text
+
+    def test_accepts_repo_root_relative_paths(self, tmp_path):
+        """Relative repo_root-anchored paths are kept relative to $REPO_ROOT."""
+        repo_root = tmp_path / "repo"
+        (repo_root / "skills" / "protocols-io").mkdir(parents=True)
+        (repo_root / "clawbio.py").write_text("")
+        command = ReproCommand(
+            script_path=Path("skills/protocols-io/protocols_io.py"),
+            args=["--input", ReproPath("examples/demo.txt", anchor="repo_root"), "--output", ReproPath(tmp_path, anchor="output_dir")],
+        )
+        write_portable_commands_sh(tmp_path, command, repo_root=repo_root)
+        text = (tmp_path / "reproducibility" / "commands.sh").read_text()
+        assert '"$REPO_ROOT/examples/demo.txt"' in text
+
+    def test_rejects_repo_root_anchored_path_outside_repo(self, tmp_path):
+        """Absolute repo_root-anchored paths outside the repo raise ValueError."""
+        repo_root = tmp_path / "repo"
+        (repo_root / "skills" / "cell-detection").mkdir(parents=True)
+        (repo_root / "clawbio.py").write_text("")
+        command = ReproCommand(
+            script_path=Path("skills/cell-detection/cell_detection.py"),
+            args=["--input", ReproPath("/tmp/outside.fastq.gz", anchor="repo_root")],
+        )
+        with pytest.raises(ValueError, match="anchor='repo_root'"):
+            write_portable_commands_sh(tmp_path, command, repo_root=repo_root)
+
+    def test_rejects_script_path_outside_repo(self, tmp_path):
+        """Skill script paths outside repo_root raise ValueError."""
+        repo_root = tmp_path / "repo"
+        repo_root.mkdir()
+        with pytest.raises(ValueError, match="script_path must be inside repo_root"):
+            write_portable_commands_sh(
+                tmp_path,
+                ReproCommand(script_path=Path("/tmp/not-in-repo.py"), args=[]),
+                repo_root=repo_root,
+            )
+
+    def test_file_is_executable(self, tmp_path):
+        """write_portable_commands_sh must set the owner execute bit."""
+        import stat
+        command = ReproCommand(
+            script_path=Path("skills/cell-detection/cell_detection.py"),
+            args=["--demo", "--output", ReproPath(tmp_path, anchor="output_dir")],
+        )
+        p = write_portable_commands_sh(tmp_path, command, repo_root=tmp_path)
+        mode = p.stat().st_mode
+        assert mode & stat.S_IXUSR, "owner execute bit not set on portable commands.sh"
+
+    def test_args_coerced_to_tuple(self, tmp_path):
+        """ReproCommand coerces list args to tuple for true immutability."""
+        cmd = ReproCommand(
+            script_path=Path("skills/cell-detection/cell_detection.py"),
+            args=["--demo"],
+        )
+        assert isinstance(cmd.args, tuple), "args must be a tuple, not a list"
+        # Confirm the tuple is immutable
+        with pytest.raises(AttributeError):
+            cmd.args += ("extra",)  # type: ignore[misc]
+
+    def test_preflight_coerced_to_tuple(self, tmp_path):
+        """ReproCommand coerces list preflight to tuple for true immutability."""
+        cmd = ReproCommand(
+            script_path=Path("skills/cell-detection/cell_detection.py"),
+            args=[],
+            preflight=["python3 --version || true"],
+        )
+        assert isinstance(cmd.preflight, tuple), "preflight must be a tuple, not a list"
+
+    def test_python3_used_in_replay_command(self, tmp_path):
+        """commands.sh uses python3 (via CLAWBIO_PYTHON default) not bare 'python'."""
+        command = ReproCommand(
+            script_path=Path("skills/ukb-navigator/ukb_navigator.py"),
+            args=["--demo", "--output", ReproPath(tmp_path, anchor="output_dir")],
+        )
+        write_portable_commands_sh(tmp_path, command, repo_root=tmp_path)
+        text = (tmp_path / "reproducibility" / "commands.sh").read_text()
+        assert "python3" in text or "CLAWBIO_PYTHON" in text
+        # Must not use bare 'python ' as the interpreter token
+        import re
+        assert not re.search(r"^\bpython\b", text, re.MULTILINE), (
+            "commands.sh should not use bare 'python' as interpreter"
+        )
+
+    def test_writes_preflight_and_comment(self, tmp_path):
+        """Comment and preflight commands are included in the wrapper."""
+        repo_root = tmp_path / "repo"
+        (repo_root / "skills" / "multiqc-reporter").mkdir(parents=True)
+        (repo_root / "clawbio.py").write_text("")
+        command = ReproCommand(
+            script_path=Path("skills/multiqc-reporter/multiqc_reporter.py"),
+            args=["--demo", "--output", ReproPath(tmp_path, anchor="output_dir")],
+            comment="Reproduce this bundle",
+            preflight=["python --version || true", "multiqc --version || true"],
+        )
+        write_portable_commands_sh(tmp_path, command, repo_root=repo_root)
+        text = (tmp_path / "reproducibility" / "commands.sh").read_text()
+        assert "# Reproduce this bundle" in text
+        assert "# Preflight" in text
+        assert "python --version || true" in text
+        assert "multiqc --version || true" in text
+
+    def test_executes_from_different_working_directory_with_repo_override(self, tmp_path):
+        """Generated wrapper runs correctly from another cwd when CLAWBIO_REPO_ROOT is set."""
+        repo_root = tmp_path / "repo"
+        script_dir = repo_root / "skills" / "demo-skill"
+        script_dir.mkdir(parents=True)
+        (repo_root / "clawbio.py").write_text("", encoding="utf-8")
+
+        input_path = repo_root / "examples" / "demo input.txt"
+        input_path.parent.mkdir(parents=True)
+        input_path.write_text("demo", encoding="utf-8")
+
+        script_path = script_dir / "demo.py"
+        script_path.write_text(
+            "\n".join(
+                [
+                    "from __future__ import annotations",
+                    "",
+                    "import argparse",
+                    "import json",
+                    "from pathlib import Path",
+                    "",
+                    "parser = argparse.ArgumentParser()",
+                    'parser.add_argument("--message", required=True)',
+                    'parser.add_argument("--input", required=True)',
+                    'parser.add_argument("--output", required=True)',
+                    "args = parser.parse_args()",
+                    "",
+                    "output_dir = Path(args.output)",
+                    "output_dir.mkdir(parents=True, exist_ok=True)",
+                    '(output_dir / "result.json").write_text(',
+                    "    json.dumps(",
+                    "        {",
+                    '            "message": args.message,',
+                    '            "input": args.input,',
+                    '            "output": args.output,',
+                    '            "cwd": str(Path.cwd()),',
+                    "        },",
+                    "        indent=2,",
+                    "    ),",
+                    '    encoding="utf-8",',
+                    ")",
+                ]
+            ),
+            encoding="utf-8",
+        )
+
+        output_dir = tmp_path / "portable bundle"
+        output_dir.mkdir()
+        command = ReproCommand(
+            script_path=Path("skills/demo-skill/demo.py"),
+            args=[
+                "--message",
+                "hello world",
+                "--input",
+                ReproPath(input_path, anchor="repo_root"),
+                "--output",
+                ReproPath(output_dir, anchor="output_dir"),
+            ],
+        )
+        commands_path = write_portable_commands_sh(output_dir, command, repo_root=repo_root)
+
+        run_cwd = tmp_path / "somewhere else"
+        run_cwd.mkdir()
+        env = os.environ.copy()
+        env["CLAWBIO_REPO_ROOT"] = str(repo_root)
+        subprocess.run(
+            ["bash", str(commands_path)],
+            cwd=run_cwd,
+            env=env,
+            check=True,
+        )
+
+        result = json.loads((output_dir / "result.json").read_text(encoding="utf-8"))
+        assert result["message"] == "hello world"
+        assert result["input"] == str(input_path)
+        assert result["output"] == str(output_dir)
+        assert result["cwd"] == str(run_cwd)
+
+    def test_executes_from_different_working_directory_without_repo_override(self, tmp_path):
+        """Generated wrapper can discover the repo from the caller cwd when bundle lives outside the repo."""
+        repo_root = tmp_path / "repo"
+        script_dir = repo_root / "skills" / "demo-skill"
+        script_dir.mkdir(parents=True)
+        (repo_root / "clawbio.py").write_text("", encoding="utf-8")
+
+        script_path = script_dir / "demo.py"
+        script_path.write_text(
+            "\n".join(
+                [
+                    "from __future__ import annotations",
+                    "",
+                    "import argparse",
+                    "from pathlib import Path",
+                    "",
+                    "parser = argparse.ArgumentParser()",
+                    'parser.add_argument("--output", required=True)',
+                    "args = parser.parse_args()",
+                    "output_dir = Path(args.output)",
+                    "output_dir.mkdir(parents=True, exist_ok=True)",
+                    '(output_dir / "ok.txt").write_text("ok", encoding="utf-8")',
+                ]
+            ),
+            encoding="utf-8",
+        )
+
+        output_dir = tmp_path / "outside-repo-output"
+        output_dir.mkdir()
+        commands_path = write_portable_commands_sh(
+            output_dir,
+            ReproCommand(
+                script_path=Path("skills/demo-skill/demo.py"),
+                args=["--output", ReproPath(output_dir, anchor="output_dir")],
+            ),
+            repo_root=repo_root,
+        )
+
+        subprocess.run(
+            ["bash", str(commands_path)],
+            cwd=repo_root,
+            env=os.environ.copy(),
+            check=True,
+        )
+
+        assert (output_dir / "ok.txt").read_text(encoding="utf-8") == "ok"
+
+    def test_executes_from_external_bundle_with_sibling_repo_clone(self, tmp_path):
+        """Wrapper discovers a nearby sibling ClawBio clone when bundle and cwd are both external."""
+        workspace_root = tmp_path / "workspace"
+        repo_root = workspace_root / "ClawBio"
+        script_dir = repo_root / "skills" / "demo-skill"
+        script_dir.mkdir(parents=True)
+        (repo_root / "clawbio.py").write_text("", encoding="utf-8")
+
+        script_path = script_dir / "demo.py"
+        script_path.write_text(
+            "\n".join(
+                [
+                    "from __future__ import annotations",
+                    "",
+                    "import argparse",
+                    "from pathlib import Path",
+                    "",
+                    "parser = argparse.ArgumentParser()",
+                    'parser.add_argument("--output", required=True)',
+                    "args = parser.parse_args()",
+                    "output_dir = Path(args.output)",
+                    "output_dir.mkdir(parents=True, exist_ok=True)",
+                    '(output_dir / "ok.txt").write_text("ok", encoding="utf-8")',
+                ]
+            ),
+            encoding="utf-8",
+        )
+
+        output_dir = workspace_root / "Drafts" / "outside-repo-output"
+        output_dir.mkdir(parents=True)
+        commands_path = write_portable_commands_sh(
+            output_dir,
+            ReproCommand(
+                script_path=Path("skills/demo-skill/demo.py"),
+                args=["--output", ReproPath(output_dir, anchor="output_dir")],
+            ),
+            repo_root=repo_root,
+        )
+
+        run_cwd = workspace_root / "Drafts" / "replay-cwd"
+        run_cwd.mkdir(parents=True)
+        subprocess.run(
+            ["bash", str(commands_path)],
+            cwd=run_cwd,
+            env=os.environ.copy(),
+            check=True,
+        )
+
+        assert (output_dir / "ok.txt").read_text(encoding="utf-8") == "ok"
+
+    def test_executes_correctly_when_run_via_symlink(self, tmp_path):
+        """Wrapper resolves symlinks so OUTPUT_DIR points to the real bundle, not the symlink location."""
+        repo_root = tmp_path / "repo"
+        script_dir = repo_root / "skills" / "demo-skill"
+        script_dir.mkdir(parents=True)
+        (repo_root / "clawbio.py").write_text("", encoding="utf-8")
+
+        script_path = script_dir / "demo.py"
+        script_path.write_text(
+            "\n".join(
+                [
+                    "import argparse",
+                    "from pathlib import Path",
+                    "p = argparse.ArgumentParser()",
+                    'p.add_argument("--output")',
+                    "args = p.parse_args()",
+                    "Path(args.output).mkdir(parents=True, exist_ok=True)",
+                    '(Path(args.output) / "ok.txt").write_text("ok", encoding="utf-8")',
+                ]
+            ),
+            encoding="utf-8",
+        )
+
+        output_dir = tmp_path / "bundle output"
+        output_dir.mkdir()
+        commands_path = write_portable_commands_sh(
+            output_dir,
+            ReproCommand(
+                script_path=Path("skills/demo-skill/demo.py"),
+                args=["--output", ReproPath(output_dir, anchor="output_dir")],
+            ),
+            repo_root=repo_root,
+        )
+
+        # Symlink the script to a completely different directory
+        symlink_dir = tmp_path / "somewhere else"
+        symlink_dir.mkdir()
+        symlink_path = symlink_dir / "run.sh"
+        symlink_path.symlink_to(commands_path)
+
+        env = os.environ.copy()
+        env["CLAWBIO_REPO_ROOT"] = str(repo_root)
+        subprocess.run(
+            ["bash", str(symlink_path)],
+            cwd="/tmp",
+            env=env,
+            check=True,
+        )
+
+        # Output must land in the real bundle dir, not the symlink's directory
+        assert (output_dir / "ok.txt").read_text(encoding="utf-8") == "ok"
+        assert not (symlink_dir / "ok.txt").exists(), "output landed in symlink dir instead of bundle"
+
+
+class TestWriteReplayMd:
+    def _make_command(self, tmp_path):
+        return ReproCommand(
+            script_path=Path("skills/cell-detection/cell_detection.py"),
+            args=["--demo", "--output", ReproPath(tmp_path, anchor="output_dir")],
+        )
+
+    def test_creates_replay_md(self, tmp_path):
+        write_portable_commands_sh(tmp_path, self._make_command(tmp_path), repo_root=tmp_path)
+        assert (tmp_path / "reproducibility" / "REPLAY.md").exists()
+
+    def test_replay_md_contains_clawbio_repo_root(self, tmp_path):
+        write_portable_commands_sh(tmp_path, self._make_command(tmp_path), repo_root=tmp_path)
+        text = (tmp_path / "reproducibility" / "REPLAY.md").read_text()
+        assert "CLAWBIO_REPO_ROOT" in text
+
+    def test_replay_md_contains_clawbio_output_dir(self, tmp_path):
+        write_portable_commands_sh(tmp_path, self._make_command(tmp_path), repo_root=tmp_path)
+        text = (tmp_path / "reproducibility" / "REPLAY.md").read_text()
+        assert "CLAWBIO_OUTPUT_DIR" in text
+
+    def test_replay_md_contains_commands_sh_reference(self, tmp_path):
+        write_portable_commands_sh(tmp_path, self._make_command(tmp_path), repo_root=tmp_path)
+        text = (tmp_path / "reproducibility" / "REPLAY.md").read_text()
+        assert "commands.sh" in text

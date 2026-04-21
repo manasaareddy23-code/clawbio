@@ -22,6 +22,10 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 
 sys.path.insert(0, str(SCRIPT_DIR))
@@ -30,6 +34,11 @@ from acmg_engine import (
     ClassifiedVariant,
     VariantEvidence,
     classify_variant,
+)
+from clawbio.common import (
+    ReproCommand,
+    ReproPath,
+    write_portable_commands_sh,
 )
 
 DISCLAIMER = (
@@ -354,6 +363,7 @@ def generate_report(
     demo: bool = False,
     assembly: str = "GRCh38",
     input_path: str = "demo",
+    genes: str | None = None,
 ) -> None:
     """Generate all output files: report.md, result.json, tables/, figures/, reproducibility/."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -374,7 +384,7 @@ def generate_report(
     _write_secondary_findings_table(sf_variants, output_dir)
     _write_result_json(classified, counts, sf_variants, output_dir, timestamp, demo, assembly)
     _write_classification_figure(counts, output_dir)
-    _write_reproducibility(output_dir, demo, assembly, input_path, timestamp)
+    _write_reproducibility(output_dir, demo, assembly, input_path, genes, timestamp)
 
 
 def _write_markdown_report(
@@ -631,17 +641,26 @@ def _write_reproducibility(
     demo: bool,
     assembly: str,
     input_path: str,
+    genes: str | None,
     timestamp: str,
 ) -> None:
-    cmd = f"python {Path(__file__).name}"
+    args: list[str | ReproPath] = []
     if demo:
-        cmd += " --demo"
+        args.append("--demo")
     else:
-        cmd += f" --input {input_path}"
-    cmd += f" --output {output_dir} --assembly {assembly}"
-    (output_dir / "reproducibility" / "commands.sh").write_text(
-        f"#!/usr/bin/env bash\n# Reproducibility command — generated {timestamp}\n{cmd}\n",
-        encoding="utf-8",
+        args.extend(["--input", ReproPath(Path(input_path), anchor="external")])
+    if genes:
+        args.extend(["--genes", genes])
+    args.extend(["--output", ReproPath(output_dir, anchor="output_dir"), "--assembly", assembly])
+
+    write_portable_commands_sh(
+        output_dir,
+        ReproCommand(
+            script_path=Path("skills/clinical-variant-reporter/clinical_variant_reporter.py"),
+            args=args,
+            comment=f"Reproducibility command — generated {timestamp}",
+        ),
+        repo_root=_PROJECT_ROOT,
     )
 
     db_versions = {
@@ -706,7 +725,14 @@ def main() -> None:
     )
 
     print(f"[CVR] Generating report in: {output_dir}")
-    generate_report(classified, output_dir, demo=args.demo, assembly=args.assembly, input_path=input_label)
+    generate_report(
+        classified,
+        output_dir,
+        demo=args.demo,
+        assembly=args.assembly,
+        input_path=input_label,
+        genes=args.genes,
+    )
 
     counts = {}
     for cv in classified:

@@ -560,3 +560,60 @@ class TestReproducibility:
     def test_commands_sh_contains_cell_detection(self, demo_output):
         text = (demo_output / "reproducibility" / "commands.sh").read_text()
         assert "cell_detection" in text
+
+    def test_commands_sh_uses_portable_wrapper(self, demo_output):
+        text = (demo_output / "reproducibility" / "commands.sh").read_text()
+        assert '_clawbio_resolve_script' in text
+        assert 'OUTPUT_DIR="${CLAWBIO_OUTPUT_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"' in text
+        assert 'REPO_ROOT="${CLAWBIO_REPO_ROOT:-$(' in text
+        assert 'find_repo_root "$OUTPUT_DIR"' in text
+        assert 'find_repo_root "$PWD"' in text
+        assert '"$REPO_ROOT/skills/cell-detection/cell_detection.py"' in text
+        assert '"$OUTPUT_DIR"' in text
+        assert str(demo_output.resolve()) not in text
+
+
+class TestPortableReproCommand:
+    """Tests for the structured reproducibility command builder."""
+
+    def test_repro_command_for_bundle_demo(self, tmp_path):
+        args = cell_detection.argparse.Namespace(
+            input=None,
+            diameter=None,
+            gpu=False,
+            do_3D=False,
+            exclude_on_edges=True,
+            flow_threshold=0.4,
+            cellprob_threshold=0.0,
+            output=str(tmp_path),
+            demo=True,
+        )
+        command = cell_detection.repro_command_for_bundle(args, tmp_path)
+        assert command.script_path == Path("skills/cell-detection/cell_detection.py")
+        assert "--demo" in command.args
+        assert "--exclude_on_edges" in command.args
+        assert "--input" not in command.args
+
+    def test_repro_command_for_bundle_external_input(self, tmp_path):
+        input_path = tmp_path / "outside image.tif"
+        args = cell_detection.argparse.Namespace(
+            input=str(input_path),
+            diameter=25.0,
+            gpu=True,
+            do_3D=False,
+            exclude_on_edges=False,
+            flow_threshold=0.7,
+            cellprob_threshold=-2.0,
+            output=str(tmp_path / "out"),
+            demo=False,
+        )
+        command = cell_detection.repro_command_for_bundle(args, tmp_path / "out")
+        input_arg = command.args[1]
+        output_arg = command.args[-1]
+        assert isinstance(input_arg, cell_detection.ReproPath)
+        assert input_arg.anchor == "external"
+        assert isinstance(output_arg, cell_detection.ReproPath)
+        assert output_arg.anchor == "output_dir"
+        assert "--use_gpu" in command.args
+        assert "--flow_threshold" in command.args
+        assert "--cellprob_threshold" in command.args
