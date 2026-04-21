@@ -21,6 +21,10 @@ ORCHESTRATOR_PATH = SKILL_DIR.parent / "bio-orchestrator" / "orchestrator.py"
 REPO_ROOT = SKILL_DIR.parent.parent
 CLAWBIO_PATH = REPO_ROOT / "clawbio.py"
 
+sys.path.insert(0, str(SKILL_DIR))
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 
 def _run_cmd(args: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(
@@ -652,3 +656,88 @@ def test_orchestrator_routes_embedding_keywords_to_new_skill():
     skill, hint = module.detect_skill_with_hint_from_query("Run scvi and then find markers on my h5ad")
     assert skill == "scrna-embedding"
     assert "two-step advanced scRNA workflow" in hint
+
+
+# ---------------------------------------------------------------------------
+# Reproducibility bundle
+# ---------------------------------------------------------------------------
+
+_DEFAULT_REPRO_KWARGS = dict(
+    input_source=None,
+    is_demo=True,
+    method="scvi",
+    layer=None,
+    batch_key=None,
+    labels_key=None,
+    unlabeled_category=None,
+    min_genes=200,
+    min_cells=3,
+    max_mt_pct=20.0,
+    n_top_hvg=2000,
+    latent_dim=10,
+    max_epochs=20,
+    n_neighbors=15,
+    random_state=0,
+    accelerator="auto",
+)
+
+
+class TestReproCommandForBundle:
+    @classmethod
+    def _import(cls):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("scrna_embedding", SCRIPT_PATH)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_script_path_is_repo_relative(self, tmp_path):
+        mod = self._import()
+        from clawbio.common.reproducibility import ReproPath
+        cmd = mod.repro_command_for_bundle(tmp_path / "out", **_DEFAULT_REPRO_KWARGS)
+        assert cmd.script_path == Path("skills/scrna-embedding/scrna_embedding.py")
+
+    def test_demo_mode_uses_demo_flag(self, tmp_path):
+        mod = self._import()
+        cmd = mod.repro_command_for_bundle(tmp_path / "out", **_DEFAULT_REPRO_KWARGS)
+        assert "--demo" in cmd.args
+
+    def test_input_is_external_anchored(self, tmp_path):
+        from clawbio.common.reproducibility import ReproPath
+        mod = self._import()
+        kw = {**_DEFAULT_REPRO_KWARGS, "is_demo": False,
+              "input_source": {"input_path": tmp_path / "data.h5ad", "files": []}}
+        cmd = mod.repro_command_for_bundle(tmp_path / "out", **kw)
+        idx = cmd.args.index("--input") + 1
+        assert isinstance(cmd.args[idx], ReproPath)
+        assert cmd.args[idx].anchor == "external"
+
+    def test_output_is_output_dir_anchored(self, tmp_path):
+        from clawbio.common.reproducibility import ReproPath
+        mod = self._import()
+        cmd = mod.repro_command_for_bundle(tmp_path / "out", **_DEFAULT_REPRO_KWARGS)
+        idx = cmd.args.index("--output") + 1
+        assert isinstance(cmd.args[idx], ReproPath)
+        assert cmd.args[idx].anchor == "output_dir"
+
+    def test_non_default_method_included(self, tmp_path):
+        mod = self._import()
+        kw = {**_DEFAULT_REPRO_KWARGS, "method": "scanvi", "labels_key": "cell_type"}
+        cmd = mod.repro_command_for_bundle(tmp_path / "out", **kw)
+        flat = [a for a in cmd.args if isinstance(a, str)]
+        assert "--method" in flat
+        assert "scanvi" in flat
+
+    def test_default_method_omitted(self, tmp_path):
+        mod = self._import()
+        cmd = mod.repro_command_for_bundle(tmp_path / "out", **_DEFAULT_REPRO_KWARGS)
+        flat = [a for a in cmd.args if isinstance(a, str)]
+        assert "--method" not in flat
+
+    def test_non_default_hyperparams_included(self, tmp_path):
+        mod = self._import()
+        kw = {**_DEFAULT_REPRO_KWARGS, "latent_dim": 20, "max_epochs": 50}
+        cmd = mod.repro_command_for_bundle(tmp_path / "out", **kw)
+        flat = [a for a in cmd.args if isinstance(a, str)]
+        assert "--latent-dim" in flat
+        assert "--max-epochs" in flat

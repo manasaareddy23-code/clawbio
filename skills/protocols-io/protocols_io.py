@@ -29,6 +29,18 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from clawbio.common import (
+    ReproCommand,
+    ReproPath,
+    write_checksums,
+    write_environment_yml,
+    write_portable_commands_sh,
+)
+
 try:
     import requests
 except ImportError:
@@ -568,51 +580,43 @@ def _write_reproducibility(args: argparse.Namespace, output_dir: Path, output_fi
     Follows the AGENTS.md convention of placing reproducibility artefacts in a
     dedicated subdirectory so they don't clutter the primary outputs.
     """
-    repro_dir = output_dir / "reproducibility"
-    repro_dir.mkdir(parents=True, exist_ok=True)
-
-    # Reconstruct canonical CLI from parsed args (non-default values only)
-    def _sq(val: str) -> str:
-        return "'" + str(val).replace("'", "'\\''") + "'"
-
-    parts = ["python skills/protocols-io/protocols_io.py"]
+    parts: list[str | ReproPath] = []
     if getattr(args, "demo", False):
         parts.append("--demo")
     elif getattr(args, "search", None):
-        parts.append(f"--search {_sq(args.search)}")
+        parts.extend(["--search", str(args.search)])
         if getattr(args, "filter", "public") != "public":
-            parts.append(f"--filter {args.filter}")
+            parts.extend(["--filter", str(args.filter)])
         if getattr(args, "peer_reviewed", None):
             parts.append("--peer-reviewed")
         if getattr(args, "published_on", None):
-            parts.append(f"--published-on {_sq(args.published_on)}")
+            parts.extend(["--published-on", str(args.published_on)])
         if getattr(args, "page_size", 10) != 10:
-            parts.append(f"--page-size {args.page_size}")
+            parts.extend(["--page-size", str(args.page_size)])
         if getattr(args, "page", 1) != 1:
-            parts.append(f"--page {args.page}")
+            parts.extend(["--page", str(args.page)])
     elif getattr(args, "protocol", None):
-        parts.append(f"--protocol {_sq(args.protocol)}")
+        parts.extend(["--protocol", str(args.protocol)])
     elif getattr(args, "steps", None):
-        parts.append(f"--steps {_sq(args.steps)}")
+        parts.extend(["--steps", str(args.steps)])
     if getattr(args, "output", None):
-        parts.append(f"--output {_sq(args.output)}")
+        parts.extend(["--output", ReproPath(output_dir, anchor="output_dir")])
 
-    (repro_dir / "commands.sh").write_text(" \\\n  ".join(parts) + "\n")
-
-    # SHA-256 checksums in standard sha256sum format
-    lines = [f"{_sha256(p)}  {p.name}" for p in output_files if p.exists()]
-    (repro_dir / "checksums.sha256").write_text("\n".join(lines) + "\n")
-
-    # Conda environment spec
-    (repro_dir / "environment.yml").write_text(
-        "name: clawbio-protocols-io\n"
-        "channels:\n"
-        "  - conda-forge\n"
-        "dependencies:\n"
-        "  - python>=3.11\n"
-        "  - pip\n"
-        "  - pip:\n"
-        "    - requests\n"
+    write_portable_commands_sh(
+        output_dir,
+        ReproCommand(
+            script_path=Path("skills/protocols-io/protocols_io.py"),
+            args=parts,
+            comment="Replay this ClawBio protocols-io run",
+        ),
+        repo_root=Path(__file__).resolve().parents[2],
+    )
+    write_checksums(output_files, output_dir)
+    write_environment_yml(
+        output_dir,
+        env_name="clawbio-protocols-io",
+        pip_deps=["requests"],
+        python_version="3.11",
     )
 
 

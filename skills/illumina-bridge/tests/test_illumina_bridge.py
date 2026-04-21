@@ -19,6 +19,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 import illumina_bridge  # noqa: E402
 from illumina_bundle import (  # noqa: E402
+    BundleArtifacts,
     discover_bundle_artifacts,
     is_recognizable_illumina_bundle,
     parse_qc_metrics,
@@ -367,6 +368,44 @@ def test_import_bundle_demo_creates_standard_outputs(tmp_path):
     assert (output_dir / "result.json").exists()
     assert (output_dir / "tables" / "sample_manifest.csv").exists()
     assert (output_dir / "reproducibility" / "commands.sh").exists()
+
+    commands_text = (output_dir / "reproducibility" / "commands.sh").read_text(encoding="utf-8")
+    assert 'find_repo_root_nearby "$OUTPUT_DIR"' in commands_text
+    assert 'find_repo_root_nearby "$PWD"' in commands_text
+    assert '"$REPO_ROOT/skills/illumina-bridge/illumina_bridge.py"' in commands_text
+
+
+def test_write_reproducibility_bundle_uses_portable_wrapper(tmp_path):
+    bundle_dir = tmp_path / "bundle"
+    bundle_dir.mkdir()
+    vcf = bundle_dir / "sample.vcf"
+    qc = bundle_dir / "qc_metrics.json"
+    sample_sheet = bundle_dir / "samplesheet.csv"
+    vcf.write_text("##fileformat=VCFv4.2\n", encoding="utf-8")
+    qc.write_text("{}", encoding="utf-8")
+    sample_sheet.write_text("sample_id\nS1\n", encoding="utf-8")
+
+    bundle = BundleArtifacts(
+        bundle_dir=bundle_dir,
+        vcf_path=vcf,
+        qc_path=qc,
+        sample_sheet_path=sample_sheet,
+    )
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    repro_dir = illumina_bridge.write_reproducibility_bundle(
+        output_dir,
+        bundle=bundle,
+        metadata_provider="none",
+        metadata_status="disabled",
+        ica_project_id=None,
+        ica_run_id=None,
+        demo=False,
+    )
+    commands_text = (repro_dir / "commands.sh").read_text(encoding="utf-8")
+    assert 'find_repo_root_nearby "$OUTPUT_DIR"' in commands_text
+    assert 'find_repo_root_nearby "$PWD"' in commands_text
+    assert '"$REPO_ROOT/skills/illumina-bridge/illumina_bridge.py"' in commands_text
 
 
 def test_import_bundle_with_basespace_style_inputs_creates_standard_outputs(tmp_path):

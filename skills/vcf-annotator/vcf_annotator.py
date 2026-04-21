@@ -11,7 +11,6 @@ Usage:
 
 import os
 import csv
-import hashlib
 import json
 import sys
 import time
@@ -19,6 +18,18 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from clawbio.common import (
+    ReproCommand,
+    ReproPath,
+    write_checksums,
+    write_environment_yml,
+    write_portable_commands_sh,
+)
 
 try:
     import cyvcf2
@@ -339,6 +350,9 @@ def generate_report(
     variants: list[dict],
     output_dir: Path,
     input_label: str = "input.vcf",
+    *,
+    input_path: Path | None = None,
+    is_demo: bool = False,
 ) -> None:
     """Write markdown report, JSON, CSV, and reproducibility bundle."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -452,54 +466,42 @@ def generate_report(
             w.writerows(variants)
 
     # ── reproducibility bundle ──
-    commands = f"""#!/usr/bin/env bash
-# ClawBio VCF Annotator — portable reproducibility bundle
-# Generated: {now}
-# Input: {input_label}
-#
-# How to replay:
-#   bash reproducibility/commands.sh
-# from anywhere inside the repository clone.
+    command_args: list[str | ReproPath] = []
+    if is_demo:
+        command_args.append("--demo")
+    else:
+        command_args.extend([
+            "--input",
+            ReproPath(input_path or input_label, anchor="external"),
+        ])
+    command_args.extend(["--output", ReproPath(output_dir, anchor="output_dir")])
 
-set -euo pipefail
-
-# ── Locate repo root ──────────────────────────────────────────────────────────
-SCRIPT_DIR="$(cd "$(dirname "${{BASH_SOURCE[0]}}")" && pwd)"
-REPO_ROOT="$SCRIPT_DIR"
-while [[ ! -d "$REPO_ROOT/skills" && "$REPO_ROOT" != "/" ]]; do
-  REPO_ROOT="$(dirname "$REPO_ROOT")"
-done
-if [[ ! -d "$REPO_ROOT/skills" ]]; then
-  echo "ERROR: Could not locate repo root (no skills/ directory found)" >&2
-  exit 1
-fi
-
-# ── Replay command ────────────────────────────────────────────────────────────
-python "$REPO_ROOT/skills/vcf-annotator/vcf_annotator.py" \\
-    --input "{input_label}" \\
-    --output "./vcf_report"
-"""
-    (output_dir / "reproducibility" / "commands.sh").write_text(commands)
-
-    env_yml = f"""name: clawbio-vcf-annotator
-channels:
-  - defaults
-dependencies:
-  - python=3.11
-  - pip
-# Generated: {now}
-# No extra packages required — uses only Python stdlib
-"""
-    (output_dir / "reproducibility" / "environment.yml").write_text(env_yml)
-
-    # ── SHA-256 checksums ──
-    checksums = {}
-    for fpath in output_dir.rglob("*"):
-        if fpath.is_file() and "checksums" not in fpath.name:
-            h = hashlib.sha256(fpath.read_bytes()).hexdigest()
-            checksums[str(fpath.relative_to(output_dir))] = h
-    checksum_lines = "\n".join(f"{h}  {f}" for f, h in checksums.items())
-    (output_dir / "reproducibility" / "checksums.sha256").write_text(checksum_lines)
+    write_portable_commands_sh(
+        output_dir,
+        ReproCommand(
+            script_path=Path("skills/vcf-annotator/vcf_annotator.py"),
+            args=command_args,
+            comment=f"ClawBio VCF Annotator reproducibility bundle | Generated: {now} | Input: {input_label}",
+        ),
+        repo_root=_PROJECT_ROOT,
+    )
+    write_environment_yml(
+        output_dir,
+        env_name="clawbio-vcf-annotator",
+        pip_deps=[],
+        python_version="3.11",
+    )
+    write_checksums(
+        [
+            output_dir / "report.md",
+            output_dir / "results.json",
+            csv_path,
+            output_dir / "reproducibility" / "commands.sh",
+            output_dir / "reproducibility" / "environment.yml",
+        ],
+        output_dir,
+        anchor=output_dir,
+    )
 
     print(f"\n✅ Report: {output_dir}/report.md")
     print(f"📊 {total} variants | HIGH: {high} | Pathogenic: {path_count}")
@@ -546,7 +548,13 @@ def main() -> None:
         input_label = str(vcf_path)
 
     print("\n📝 Generating report …")
-    generate_report(variants, output_dir, input_label)
+    generate_report(
+        variants,
+        output_dir,
+        input_label,
+        input_path=None if args.demo else vcf_path,
+        is_demo=args.demo,
+    )
 
 
 if __name__ == "__main__":

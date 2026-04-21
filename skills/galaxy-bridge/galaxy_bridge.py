@@ -28,6 +28,16 @@ from pathlib import Path
 SKILL_DIR = Path(__file__).resolve().parent
 CATALOG_PATH = SKILL_DIR / "galaxy_catalog.json"
 DEMO_DIR = SKILL_DIR / "demo"
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from clawbio.common.reproducibility import (  # noqa: E402
+    ReproCommand,
+    ReproPath,
+    write_portable_commands_sh,
+)
 CURATED_DIR = SKILL_DIR / "galaxy_skills"
 
 # Galaxy defaults
@@ -220,6 +230,29 @@ def _wait_for_dataset(gi, history_id: str, dataset_id: str, timeout: int = 300):
     raise TimeoutError(f"Dataset {dataset_id} timed out after {timeout}s")
 
 
+def repro_command_for_bundle(
+    output_dir: Path,
+    *,
+    tool_id: str,
+    input_path: "Path | None",
+    demo: bool,
+) -> ReproCommand:
+    args: list = []
+    if demo:
+        args += ["--demo", "--output", ReproPath(output_dir, anchor="output_dir")]
+    else:
+        args += [
+            "--run", tool_id,
+            "--input", ReproPath(input_path, anchor="external"),
+            "--output", ReproPath(output_dir, anchor="output_dir"),
+        ]
+    return ReproCommand(
+        script_path=Path("skills/galaxy-bridge/galaxy_bridge.py"),
+        args=args,
+        comment="Replay this ClawBio galaxy-bridge run",
+    )
+
+
 def _write_reproducibility(
     output_dir: Path,
     tool_id: str,
@@ -231,18 +264,13 @@ def _write_reproducibility(
     repro = output_dir / "reproducibility"
     repro.mkdir(exist_ok=True)
 
-    # commands.sh
-    (repro / "commands.sh").write_text(
-        f"#!/usr/bin/env bash\n"
-        f"# Reproduce this analysis on Galaxy\n"
-        f"# Galaxy server: {galaxy_url}\n"
-        f"# Tool: {tool_id}\n"
-        f"# Date: {datetime.now(timezone.utc).isoformat()}\n\n"
-        f"python galaxy_bridge.py --run {tool_id} --input {input_path} --output {output_dir}\n",
-        encoding="utf-8",
+    write_portable_commands_sh(
+        output_dir,
+        repro_command_for_bundle(output_dir, tool_id=tool_id, input_path=input_path, demo=False),
+        repo_root=_PROJECT_ROOT,
     )
 
-    # environment.yml
+    # environment.yml — metadata YAML (not a conda spec)
     (repro / "environment.yml").write_text(
         f"galaxy_url: {galaxy_url}\n"
         f"tool_id: {tool_id}\n"
@@ -298,13 +326,10 @@ def run_demo(output_dir: Path | None = None):
     print()
 
     # Write reproducibility bundle
-    repro = output_dir / "reproducibility"
-    repro.mkdir(exist_ok=True)
-    (repro / "commands.sh").write_text(
-        "#!/usr/bin/env bash\n"
-        "# Demo mode — no Galaxy API call made\n"
-        "python galaxy_bridge.py --demo\n",
-        encoding="utf-8",
+    write_portable_commands_sh(
+        output_dir,
+        repro_command_for_bundle(output_dir, tool_id="fastqc", input_path=None, demo=True),
+        repo_root=_PROJECT_ROOT,
     )
 
     # result.json
@@ -328,7 +353,7 @@ def run_demo(output_dir: Path | None = None):
         json.dumps(result, indent=2) + "\n", encoding="utf-8"
     )
 
-    print(f"Reproducibility bundle written to {repro}/")
+    print(f"Reproducibility bundle written to {output_dir / 'reproducibility'}/")
     print()
     return result
 

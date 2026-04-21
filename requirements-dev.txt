@@ -1,0 +1,51 @@
+# Development and full test-suite dependencies for ClawBio
+#
+# Usage:
+#   # CI (GitHub Actions — minimal, no extra deps needed):
+#   pip install -r requirements.txt pytest requests
+#
+#   # Local full suite (all skills):
+#   pip install -r requirements.txt
+#   pip install -r requirements-dev.txt
+#
+# Linux note: pysam requires system headers before `pip install`.
+#   Ubuntu/Debian: sudo apt-get install libbz2-dev liblzma-dev libcurl4-openssl-dev
+
+# ── Test framework ────────────────────────────────────────────────────────────
+pytest>=7.4
+pytest-mock>=3.11
+
+# ── Networking / APIs ─────────────────────────────────────────────────────────
+requests>=2.28
+httpx
+
+# ── Data / Science ────────────────────────────────────────────────────────────
+scipy>=1.10
+statsmodels>=0.14
+seaborn>=0.12
+pyarrow>=12.0
+PyYAML>=6.0
+pydantic>=2.0
+
+# ── Bioinformatics ────────────────────────────────────────────────────────────
+pysam>=0.21
+anndata>=0.9
+scanpy>=1.9
+
+# ── scRNA extras ──────────────────────────────────────────────────────────────
+scrublet
+umap-learn
+leidenalg
+igraph
+
+# ── Reporting / PDF ───────────────────────────────────────────────────────────
+reportlab>=4.0
+Pillow>=9.0
+tifffile
+
+# ── Cell detection ────────────────────────────────────────────────────────────
+cellpose>=4.0
+scikit-image>=0.21
+
+# ── Methylation clock ─────────────────────────────────────────────────────────
+pyaging>=0.1

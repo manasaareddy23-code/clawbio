@@ -333,6 +333,12 @@ class TestDemoMode:
         assert "Pathogenic" in report_text
         assert "ClawBio is a research" in report_text
 
+        commands_sh = (tmp_path / "reproducibility" / "commands.sh").read_text()
+        assert '_clawbio_resolve_script' in commands_sh
+        assert '"$REPO_ROOT/skills/clinical-variant-reporter/clinical_variant_reporter.py"' in commands_sh
+        assert '--demo' in commands_sh
+        assert '"$OUTPUT_DIR"' in commands_sh
+
         result = json.loads((tmp_path / "result.json").read_text())
         assert result["total_variants"] == 20
         assert result["framework"] == "ACMG/AMP 2015 (Richards et al., PMID 25741868)"

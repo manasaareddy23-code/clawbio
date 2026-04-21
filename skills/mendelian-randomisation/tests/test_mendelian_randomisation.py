@@ -17,6 +17,12 @@ import pytest
 SKILL_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SKILL_DIR))
 
+_PROJECT_ROOT = Path(__file__).resolve().parents[3]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from clawbio.common.reproducibility import ReproPath  # noqa: E402
+
 from mendelian_randomisation import (
     Instrument,
     MREstimate,
@@ -27,11 +33,13 @@ from mendelian_randomisation import (
     leave_one_out,
     load_demo_instruments,
     mr_egger,
+    repro_command_for_bundle,
     run_pipeline,
     run_sensitivity,
     steiger_test,
     weighted_median,
     weighted_mode,
+    write_repro_files,
 )
 
 
@@ -180,6 +188,9 @@ class TestInstrumentProperties:
 # ---------------------------------------------------------------------------
 # Integration tests — demo pipeline
 # ---------------------------------------------------------------------------
+matplotlib = pytest.importorskip("matplotlib", reason="matplotlib not installed — skip figure assertions")
+
+
 class TestDemoPipeline:
     def test_demo_end_to_end(self, tmp_path):
         instruments, exposure, outcome = load_demo_instruments()
@@ -225,3 +236,86 @@ class TestDemoPipeline:
         ivw_est = estimates["IVW"]
         for method, est in estimates.items():
             assert abs(est - ivw_est) < 0.2, f"{method} ({est:.3f}) diverges from IVW ({ivw_est:.3f})"
+
+
+# ---------------------------------------------------------------------------
+# Reproducibility bundle
+# ---------------------------------------------------------------------------
+
+
+class TestReproCommandForBundle:
+    def test_script_path_is_repo_relative(self, tmp_path):
+        cmd = repro_command_for_bundle(tmp_path / "out", None, demo=True)
+        assert cmd.script_path == Path("skills/mendelian-randomisation/mendelian_randomisation.py")
+
+    def test_demo_mode_uses_demo_flag(self, tmp_path):
+        cmd = repro_command_for_bundle(tmp_path / "out", None, demo=True)
+        assert "--demo" in cmd.args
+
+    def test_demo_mode_no_instruments_flag(self, tmp_path):
+        cmd = repro_command_for_bundle(tmp_path / "out", None, demo=True)
+        assert "--instruments" not in cmd.args
+
+    def test_instruments_is_external_anchored(self, tmp_path):
+        cmd = repro_command_for_bundle(tmp_path / "out", tmp_path / "instruments.json", demo=False)
+        idx = cmd.args.index("--instruments") + 1
+        assert isinstance(cmd.args[idx], ReproPath)
+        assert cmd.args[idx].anchor == "external"
+
+    def test_output_is_output_dir_anchored(self, tmp_path):
+        cmd = repro_command_for_bundle(tmp_path / "out", None, demo=True)
+        idx = cmd.args.index("--output") + 1
+        assert isinstance(cmd.args[idx], ReproPath)
+        assert cmd.args[idx].anchor == "output_dir"
+
+
+class TestWriteReproFiles:
+    def _write(self, tmp_path, demo=True, instruments_path=None):
+        out = tmp_path / "run"
+        out.mkdir()
+        write_repro_files(out, instruments_path, demo)
+        return out
+
+    def test_creates_commands_sh(self, tmp_path):
+        out = self._write(tmp_path)
+        assert (out / "reproducibility" / "commands.sh").exists()
+
+    def test_commands_sh_is_executable(self, tmp_path):
+        import stat
+        out = self._write(tmp_path)
+        path = out / "reproducibility" / "commands.sh"
+        assert path.stat().st_mode & stat.S_IXUSR
+
+    def test_script_invoked_via_repo_root(self, tmp_path):
+        out = self._write(tmp_path)
+        cmd = (out / "reproducibility" / "commands.sh").read_text()
+        assert '"$REPO_ROOT/skills/mendelian-randomisation/mendelian_randomisation.py"' in cmd
+        assert "python mendelian_randomisation.py" not in cmd
+
+    def test_portable_header_variables(self, tmp_path):
+        out = self._write(tmp_path)
+        cmd = (out / "reproducibility" / "commands.sh").read_text()
+        assert '_clawbio_resolve_script' in cmd
+        assert 'REPO_ROOT="${CLAWBIO_REPO_ROOT:-$(' in cmd
+        assert 'find_repo_root "$OUTPUT_DIR"' in cmd
+        assert 'find_repo_root "$PWD"' in cmd
+
+    def test_output_uses_output_dir_variable(self, tmp_path):
+        out = self._write(tmp_path)
+        cmd = (out / "reproducibility" / "commands.sh").read_text()
+        assert '"$OUTPUT_DIR"' in cmd
+        assert str(out.resolve()) not in cmd
+
+    def test_external_paths_annotated_when_instruments(self, tmp_path):
+        instruments = tmp_path / "instruments.json"
+        instruments.write_text("{}")
+        out = self._write(tmp_path, demo=False, instruments_path=instruments)
+        cmd = (out / "reproducibility" / "commands.sh").read_text()
+        assert "# NOTE: external path" in cmd
+
+    def test_creates_software_versions_json(self, tmp_path):
+        out = self._write(tmp_path)
+        assert (out / "reproducibility" / "software_versions.json").exists()
+        data = json.loads((out / "reproducibility" / "software_versions.json").read_text())
+        assert "python" in data
+        assert "numpy" in data

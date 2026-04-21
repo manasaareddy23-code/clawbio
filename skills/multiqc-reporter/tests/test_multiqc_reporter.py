@@ -103,7 +103,7 @@ def test_demo_mode(tmp_path):
 
 
 def test_write_reproducibility_bundle(tmp_path):
-    """write_reproducibility_bundle writes the three reproducibility files."""
+    """write_reproducibility_bundle writes a portable reproducibility bundle."""
     out = tmp_path / "run"
     out.mkdir()
     (out / "report.md").write_text("# mock\n")
@@ -121,8 +121,18 @@ def test_write_reproducibility_bundle(tmp_path):
     assert "report.md" in (repro / "checksums.sha256").read_text()
     assert "multiqc_data/multiqc_data.json" in (repro / "checksums.sha256").read_text()
     cmd = (repro / "commands.sh").read_text()
-    assert "multiqc-reporter/multiqc_reporter.py" in cmd
+    assert '_clawbio_resolve_script' in cmd
+    assert 'OUTPUT_DIR="${CLAWBIO_OUTPUT_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"' in cmd
+    assert 'REPO_ROOT="${CLAWBIO_REPO_ROOT:-$(' in cmd
+    assert 'find_repo_root "$OUTPUT_DIR"' in cmd
+    assert 'find_repo_root "$PWD"' in cmd
+    assert '"$REPO_ROOT/skills/multiqc-reporter/multiqc_reporter.py"' in cmd
     assert "--input" in cmd
+    assert str(inp) in cmd
+    assert f"# NOTE: external path captured at bundle generation time: {inp}" in cmd
+    assert '"$OUTPUT_DIR"' in cmd
+    assert str(out.resolve()) not in cmd
+    assert "multiqc --version || true" in cmd
     env_yml = (repro / "environment.yml").read_text()
     assert "clawbio-multiqc-reporter" in env_yml
     assert "python=3.11" in env_yml
@@ -137,14 +147,29 @@ def test_write_reproducibility_bundle_demo(tmp_path):
     cmd = (out / "reproducibility" / "commands.sh").read_text()
     assert "--demo" in cmd
     assert "--input" not in cmd
+    assert '"$OUTPUT_DIR"' in cmd
 
 
-def test_cli_command_for_repro_demo(tmp_path):
-    """cli_command_for_repro uses --demo when demo=True."""
-    cmd = multiqc_reporter.cli_command_for_repro(
+def test_repro_command_for_bundle_demo(tmp_path):
+    """repro_command_for_bundle uses --demo when demo=True."""
+    command = multiqc_reporter.repro_command_for_bundle(
         tmp_path / "out",
         demo=True,
         input_dirs=[],
     )
-    assert "--demo" in cmd
-    assert "--input" not in cmd
+    assert command.script_path == Path("skills/multiqc-reporter/multiqc_reporter.py")
+    assert "--demo" in command.args
+    assert "--input" not in command.args
+
+
+def test_repro_command_for_bundle_marks_repo_inputs(tmp_path):
+    """Inputs inside the repo are marked as repo-root-anchored."""
+    repo_input = multiqc_reporter._PROJECT_ROOT / "skills" / "multiqc-reporter"
+    command = multiqc_reporter.repro_command_for_bundle(
+        tmp_path / "out",
+        demo=False,
+        input_dirs=[repo_input],
+    )
+    repo_arg = command.args[1]
+    assert isinstance(repo_arg, multiqc_reporter.ReproPath)
+    assert repo_arg.anchor == "repo_root"

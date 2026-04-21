@@ -22,6 +22,16 @@ from datetime import datetime
 from pathlib import Path
 
 SKILL_DIR = Path(__file__).resolve().parent
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from clawbio.common.reproducibility import (  # noqa: E402
+    ReproCommand,
+    ReproPath,
+    write_portable_commands_sh,
+)
 DEMO_DATA_DIR = SKILL_DIR / "demo_data"
 DEFAULT_DB_PATH = SKILL_DIR / "embeddings"
 DEFAULT_COLLECTION = "ukb_schema"
@@ -239,8 +249,36 @@ DEMO_RESULTS = [
 # Report generation
 # ---------------------------------------------------------------------------
 
+def repro_command_for_bundle(
+    output_dir: Path,
+    *,
+    query: str,
+    field_id: "str | None",
+    demo: bool,
+    n_results: int = 10,
+    db_path: Path = DEFAULT_DB_PATH,
+) -> ReproCommand:
+    args: list[str | ReproPath] = []
+    if demo:
+        args.append("--demo")
+    else:
+        if field_id is not None:
+            args += ["--field", field_id]
+        else:
+            args += ["--query", query]
+        args += ["--n-results", str(n_results)]
+        args += ["--db-path", ReproPath(db_path, anchor="external")]
+    args += ["--output", ReproPath(output_dir, anchor="output_dir")]
+    return ReproCommand(
+        script_path=Path("skills/ukb-navigator/ukb_navigator.py"),
+        args=args,
+        comment="Replay this ClawBio ukb-navigator run",
+    )
+
+
 def generate_report(query: str, matches: list[dict], output_dir: Path,
-                    is_demo: bool = False):
+                    is_demo: bool = False, field_id: "str | None" = None,
+                    n_results: int = 10, db_path: Path = DEFAULT_DB_PATH):
     """Generate markdown report and CSV from search results."""
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -287,12 +325,18 @@ def generate_report(query: str, matches: list[dict], output_dir: Path,
             })
 
     # Reproducibility
-    repro_dir = output_dir / "reproducibility"
-    repro_dir.mkdir(exist_ok=True)
-    cmd = f'python {Path(__file__).name} --query "{query}" --output {output_dir}'
-    if is_demo:
-        cmd = f'python {Path(__file__).name} --demo --output {output_dir}'
-    (repro_dir / "commands.sh").write_text(f"#!/bin/bash\n{cmd}\n", encoding="utf-8")
+    write_portable_commands_sh(
+        output_dir,
+        repro_command_for_bundle(
+            output_dir,
+            query=query,
+            field_id=field_id,
+            demo=is_demo,
+            n_results=n_results,
+            db_path=db_path,
+        ),
+        repo_root=_PROJECT_ROOT,
+    )
 
     return report_path
 
@@ -364,7 +408,12 @@ def main():
     # Generate report if output specified
     if args.output:
         out_dir = Path(args.output)
-        report_path = generate_report(question, matches, out_dir)
+        report_path = generate_report(
+            question, matches, out_dir,
+            field_id=args.field,
+            n_results=args.n_results,
+            db_path=db_path,
+        )
         print(f"\nFull report: {report_path}")
 
 

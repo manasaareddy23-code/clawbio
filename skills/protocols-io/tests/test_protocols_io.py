@@ -679,7 +679,7 @@ def test_write_reproducibility_checksum_is_correct(tmp_path):
 
 
 def test_write_reproducibility_commands_contains_args(tmp_path):
-    """commands.sh includes the search query and output path."""
+    """commands.sh includes portable wrapper variables and the search query."""
     import argparse
     output_file = tmp_path / "search_results.md"
     output_file.write_text("# Results")
@@ -691,7 +691,10 @@ def test_write_reproducibility_commands_contains_args(tmp_path):
     _write_reproducibility(args, tmp_path, [output_file])
     cmd = (tmp_path / "reproducibility" / "commands.sh").read_text()
     assert "CRISPR knockout" in cmd
-    assert str(tmp_path) in cmd
+    assert '_clawbio_resolve_script' in cmd
+    assert '"$REPO_ROOT/skills/protocols-io/protocols_io.py"' in cmd
+    assert '"$OUTPUT_DIR"' in cmd
+    assert str(tmp_path) not in cmd
 
 
 def test_write_reproducibility_skips_missing_files(tmp_path):
@@ -787,3 +790,105 @@ def test_main_protocol_output_saves_pdf_and_repro(mock_get, tmp_path):
     assert pdfs[0].read_bytes() == fake_pdf
     assert (tmp_path / "reproducibility" / "commands.sh").exists()
     assert (tmp_path / "reproducibility" / "checksums.sha256").exists()
+
+
+# ---------------------------------------------------------------------------
+# _write_reproducibility — portable wrapper completeness
+# ---------------------------------------------------------------------------
+
+
+def test_write_reproducibility_commands_has_repo_root_detection(tmp_path):
+    """commands.sh contains the find_repo_root function for dynamic root discovery."""
+    import argparse
+    args = argparse.Namespace(
+        search="CRISPR", protocol=None, steps=None, demo=False,
+        filter="public", peer_reviewed=None, published_on=None,
+        page_size=10, page=1, output=str(tmp_path),
+    )
+    _write_reproducibility(args, tmp_path, [])
+    cmd = (tmp_path / "reproducibility" / "commands.sh").read_text()
+    assert "find_repo_root" in cmd
+    assert 'REPO_ROOT="${CLAWBIO_REPO_ROOT:-$(' in cmd
+    assert 'find_repo_root "$OUTPUT_DIR"' in cmd
+    assert 'find_repo_root "$PWD"' in cmd
+
+
+def test_write_reproducibility_commands_is_executable(tmp_path):
+    """commands.sh has executable file permissions."""
+    import argparse, stat
+    args = argparse.Namespace(
+        search="test", protocol=None, steps=None, demo=False,
+        filter="public", peer_reviewed=None, published_on=None,
+        page_size=10, page=1, output=str(tmp_path),
+    )
+    _write_reproducibility(args, tmp_path, [])
+    path = tmp_path / "reproducibility" / "commands.sh"
+    assert path.stat().st_mode & stat.S_IXUSR
+
+
+def test_write_reproducibility_demo_mode(tmp_path):
+    """Demo mode emits --demo and omits --search / --protocol / --steps."""
+    import argparse
+    args = argparse.Namespace(
+        search=None, protocol=None, steps=None, demo=True,
+        filter="public", peer_reviewed=None, published_on=None,
+        page_size=10, page=1, output=str(tmp_path),
+    )
+    _write_reproducibility(args, tmp_path, [])
+    cmd = (tmp_path / "reproducibility" / "commands.sh").read_text()
+    assert "--demo" in cmd
+    assert "--search" not in cmd
+    assert "--protocol" not in cmd
+    assert "--steps" not in cmd
+    assert '"$OUTPUT_DIR"' in cmd
+
+
+def test_write_reproducibility_protocol_mode(tmp_path):
+    """Protocol retrieval mode emits --protocol with the identifier."""
+    import argparse
+    args = argparse.Namespace(
+        search=None, protocol="12345", steps=None, demo=False,
+        filter="public", peer_reviewed=None, published_on=None,
+        page_size=10, page=1, output=str(tmp_path),
+    )
+    _write_reproducibility(args, tmp_path, [])
+    cmd = (tmp_path / "reproducibility" / "commands.sh").read_text()
+    assert "--protocol" in cmd
+    assert "12345" in cmd
+    assert "--search" not in cmd
+
+
+def test_write_reproducibility_steps_mode(tmp_path):
+    """Steps retrieval mode emits --steps with the identifier."""
+    import argparse
+    args = argparse.Namespace(
+        search=None, protocol=None, steps="67890", demo=False,
+        filter="public", peer_reviewed=None, published_on=None,
+        page_size=10, page=1, output=str(tmp_path),
+    )
+    _write_reproducibility(args, tmp_path, [])
+    cmd = (tmp_path / "reproducibility" / "commands.sh").read_text()
+    assert "--steps" in cmd
+    assert "67890" in cmd
+    assert "--search" not in cmd
+
+
+def test_write_reproducibility_optional_search_args(tmp_path):
+    """Non-default search options (filter, peer-reviewed, published-on, pagination) appear in commands.sh."""
+    import argparse
+    args = argparse.Namespace(
+        search="RNA extraction", protocol=None, steps=None, demo=False,
+        filter="user_private", peer_reviewed=True, published_on="2023-01-01",
+        page_size=20, page=3, output=str(tmp_path),
+    )
+    _write_reproducibility(args, tmp_path, [])
+    cmd = (tmp_path / "reproducibility" / "commands.sh").read_text()
+    assert "--filter" in cmd
+    assert "user_private" in cmd
+    assert "--peer-reviewed" in cmd
+    assert "--published-on" in cmd
+    assert "2023-01-01" in cmd
+    assert "--page-size" in cmd
+    assert "20" in cmd
+    assert "--page" in cmd
+    assert "3" in cmd

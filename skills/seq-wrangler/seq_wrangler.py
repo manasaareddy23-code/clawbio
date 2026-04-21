@@ -33,6 +33,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from clawbio.common import (
+    ReproCommand,
+    ReproPath,
+    write_checksums,
+    write_environment_yml,
+    write_portable_commands_sh,
+)
+
 
 # Constants
 
@@ -612,75 +624,71 @@ def write_reproducibility_bundle(output_dir: Path, input_files: List[Path], args
     repro_dir = output_dir / "reproducibility"
     repro_dir.mkdir(parents=True, exist_ok=True)
 
+    cmd_args: list[str | ReproPath] = []
     if is_demo:
-        cmd_line = f"python seq_wrangler.py --demo --output {args.output}"
+        cmd_args.extend(["--demo", "--output", ReproPath(output_dir, anchor="output_dir")])
     else:
-        parts = ["python seq_wrangler.py"]
         if args.samplesheet:
-            parts.append(f"--samplesheet {args.samplesheet}")
+            cmd_args.extend(["--samplesheet", ReproPath(Path(args.samplesheet), anchor="external")])
         elif args.r1:
-            parts.append(f"--r1 {args.r1}")
+            cmd_args.extend(["--r1", ReproPath(Path(args.r1), anchor="external")])
             if args.r2:
-                parts.append(f"--r2 {args.r2}")
-        parts.append(f"--index {args.index}")
-        parts.append(f"--aligner {args.aligner}")
-        parts.append(f"--genome-build {args.genome_build}")
-        parts.append(f"--output {args.output}")
-        parts.append(f"--threads {args.threads}")
-        parts.append(f"--mapq {args.mapq}")
+                cmd_args.extend(["--r2", ReproPath(Path(args.r2), anchor="external")])
+            if args.sample_name:
+                cmd_args.extend(["--sample-name", args.sample_name])
+        cmd_args.extend(["--index", ReproPath(Path(args.index), anchor="external")])
+        cmd_args.extend(["--aligner", args.aligner])
+        cmd_args.extend(["--genome-build", args.genome_build])
+        cmd_args.extend(["--output", ReproPath(output_dir, anchor="output_dir")])
+        cmd_args.extend(["--threads", str(args.threads)])
+        cmd_args.extend(["--mapq", str(args.mapq)])
         if args.remove_duplicates:
-            parts.append("--remove-duplicates")
+            cmd_args.append("--remove-duplicates")
         if args.trim:
-            parts.append("--trim")
+            cmd_args.append("--trim")
         if args.run_fastqc:
-            parts.append("--run-fastqc")
+            cmd_args.append("--run-fastqc")
         if args.keep_sam:
-            parts.append("--keep-sam")
+            cmd_args.append("--keep-sam")
         if args.run_multiqc:
-            parts.append("--run-multiqc")
-        cmd_line = " \\\n    ".join(parts)
+            cmd_args.append("--run-multiqc")
 
-    commands_sh = f"""#!/usr/bin/env bash
-set -euo pipefail
+    write_portable_commands_sh(
+        output_dir,
+        ReproCommand(
+            script_path=Path("skills/seq-wrangler/seq_wrangler.py"),
+            args=cmd_args,
+            comment=f"Generated: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
+            preflight=[
+                "samtools --version | head -1 || true",
+                "bwa 2>&1 | head -1 || true",
+                "bowtie2 --version | head -1 || true",
+                "minimap2 --version | head -1 || true",
+                "fastqc --version || true",
+                "fastp --version || true",
+                "multiqc --version || true",
+            ],
+        ),
+        repo_root=_PROJECT_ROOT,
+    )
 
-# Generated: {datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")}
-samtools --version | head -1 || true
-bwa 2>&1 | head -1 || true
-bowtie2 --version | head -1 || true
-minimap2 --version | head -1 || true
-fastqc --version || true
-fastp --version || true
-multiqc --version || true
+    write_environment_yml(
+        output_dir,
+        env_name="clawbio-seq-wrangler",
+        pip_deps=[],
+        conda_deps=[
+            "samtools",
+            "bwa",
+            "bowtie2",
+            "minimap2",
+            "fastqc",
+            "fastp",
+            "multiqc",
+        ],
+        python_version="3.10",
+    )
 
-{cmd_line}
-"""
-    cmd_path = repro_dir / "commands.sh"
-    cmd_path.write_text(commands_sh, encoding="utf-8")
-    cmd_path.chmod(0o755)
-
-    env_yml = """name: clawbio-seq-wrangler
-channels:
-  - bioconda
-  - conda-forge
-  - defaults
-dependencies:
-  - python>=3.10
-  - samtools
-  - bwa
-  - bowtie2
-  - minimap2
-  - fastqc
-  - fastp
-  - multiqc
-"""
-    (repro_dir / "environment.yml").write_text(env_yml, encoding="utf-8")
-
-    checksums_path = repro_dir / "checksums.sha256"
-    lines = []
-    for fp in input_files:
-        if fp.exists():
-            lines.append(f"{sha256_file(fp)}  {fp}")
-    checksums_path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+    write_checksums(input_files, output_dir)
 
     run_metadata = {
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
@@ -774,7 +782,7 @@ def run_demo(args: argparse.Namespace) -> None:
         sample_stats.append({
             "sample": sample,
             "is_pe": is_pe,
-            "bam": str(output_dir / "bam" / f"{sample}_sorted.bam"),
+            "bam": f"bam/{sample}_sorted.bam",
             "flagstat": DEMO_FLAGSTAT[sample],
             "coverage": DEMO_COVERAGE[sample],
             "insert_size": DEMO_INSERT_SIZE.get(sample),

@@ -21,9 +21,12 @@ from clawbio.common.scrna_io import (
     resolve_input_source,
 )
 from clawbio.common.reproducibility import (
+    ReproCommand,
+    ReproPath,
     write_checksums,
     write_environment_yml,
     write_commands_sh,
+    write_portable_commands_sh,
 )
 
 __all__ = [
@@ -43,7 +46,10 @@ __all__ = [
     "load_count_adata",
     "load_10x_mtx_data",
     "resolve_input_source",
+    "ReproCommand",
+    "ReproPath",
     "write_checksums",
     "write_environment_yml",
     "write_commands_sh",
+    "write_portable_commands_sh",
 ]

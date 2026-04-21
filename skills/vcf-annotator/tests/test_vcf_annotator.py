@@ -128,6 +128,12 @@ class TestGenerateReport:
             assert (out / "reproducibility" / "environment.yml").exists()
             assert (out / "reproducibility" / "checksums.sha256").exists()
 
+            commands_text = (out / "reproducibility" / "commands.sh").read_text()
+            assert '_clawbio_resolve_script' in commands_text
+            assert '"$REPO_ROOT/skills/vcf-annotator/vcf_annotator.py"' in commands_text
+            assert '"$OUTPUT_DIR"' in commands_text
+            assert str(out) not in commands_text
+
     def test_results_json_is_valid(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)

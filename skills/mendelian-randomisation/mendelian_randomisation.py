@@ -31,6 +31,16 @@ from scipy import stats
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from clawbio.common.reproducibility import (  # noqa: E402
+    ReproCommand,
+    ReproPath,
+    write_portable_commands_sh,
+)
+
 DISCLAIMER = (
     "ClawBio is a research and educational tool. It is not a medical device "
     "and does not provide clinical diagnoses. Consult a healthcare "
@@ -445,6 +455,7 @@ def generate_report(
     outcome: str,
     output_dir: Path,
     demo: bool,
+    instruments_path: "Path | None" = None,
 ) -> None:
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -456,7 +467,7 @@ def generate_report(
     _write_instruments_table(instruments, output_dir / "tables" / "harmonised_instruments.tsv")
     _write_report_md(instruments, estimates, sensitivity, egger_intercept, egger_intercept_p, exposure, outcome, output_dir, ts, demo)
     _write_result_json(estimates, sensitivity, egger_intercept, egger_intercept_p, exposure, outcome, output_dir, ts, demo)
-    _write_repro(output_dir, ts, demo)
+    _write_repro(output_dir, ts, demo, instruments_path=instruments_path)
 
 
 def _write_mr_table(estimates, path):
@@ -557,11 +568,49 @@ def _write_result_json(estimates, sens, egger_int, egger_p, exposure, outcome, o
     (output_dir / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
 
 
-def _write_repro(output_dir, ts, demo):
+def repro_command_for_bundle(
+    output_dir: Path,
+    instruments_path: "Path | None",
+    demo: bool,
+) -> ReproCommand:
+    args: list = []
+    if demo:
+        args.append("--demo")
+    else:
+        args += ["--instruments", ReproPath(instruments_path, anchor="external")]
+    args += ["--output", ReproPath(output_dir, anchor="output_dir")]
+    return ReproCommand(
+        script_path=Path("skills/mendelian-randomisation/mendelian_randomisation.py"),
+        args=args,
+        comment="Replay this ClawBio mendelian-randomisation run",
+    )
+
+
+def write_repro_files(
+    output_dir: Path,
+    instruments_path: "Path | None",
+    demo: bool,
+) -> None:
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    write_portable_commands_sh(
+        output_dir,
+        repro_command_for_bundle(output_dir, instruments_path, demo),
+        repo_root=_PROJECT_ROOT,
+    )
     d = output_dir / "reproducibility"
     d.mkdir(exist_ok=True)
-    (d / "commands.sh").write_text(f"#!/usr/bin/env bash\n# Generated: {ts}\npython mendelian_randomisation.py {'--demo' if demo else ''} --output {output_dir}\n", encoding="utf-8")
-    (d / "software_versions.json").write_text(json.dumps({"python": sys.version, "numpy": np.__version__, "scipy": stats.scipy.__version__ if hasattr(stats, 'scipy') else "unknown", "generated": ts}, indent=2), encoding="utf-8")
+    scipy_ver = stats.__version__ if hasattr(stats, "__version__") else "unknown"
+    (d / "software_versions.json").write_text(
+        json.dumps(
+            {"python": sys.version, "numpy": np.__version__, "scipy": scipy_ver, "generated": ts},
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+
+def _write_repro(output_dir, ts, demo, instruments_path=None):
+    write_repro_files(output_dir, instruments_path, demo)
 
 
 # ---------------------------------------------------------------------------
@@ -581,7 +630,7 @@ def load_demo_instruments() -> tuple[list[Instrument], str, str]:
     return instruments, data["exposure"], data["outcome"]
 
 
-def run_pipeline(instruments: list[Instrument], exposure: str, outcome: str, output_dir: Path, demo: bool = False) -> dict:
+def run_pipeline(instruments: list[Instrument], exposure: str, outcome: str, output_dir: Path, demo: bool = False, instruments_path: "Path | None" = None) -> dict:
     output_dir.mkdir(parents=True, exist_ok=True)
     (output_dir / "figures").mkdir(exist_ok=True)
 
@@ -623,7 +672,7 @@ def run_pipeline(instruments: list[Instrument], exposure: str, outcome: str, out
     leave_one_out_plot(loo, ivw_est, output_dir / "figures" / "leave_one_out.png")
 
     print("[MR] Generating report...")
-    generate_report(instruments, estimates, sens, egger_int, egger_int_p, loo, exposure, outcome, output_dir, demo)
+    generate_report(instruments, estimates, sens, egger_int, egger_int_p, loo, exposure, outcome, output_dir, demo, instruments_path=instruments_path)
 
     print(f"[MR] IVW estimate: {ivw_est.estimate:.4f} (P={ivw_est.pvalue:.2e})")
     print(f"[MR] Report written to: {output_dir / 'report.md'}")
@@ -664,7 +713,8 @@ def main() -> None:
     print(f"[MR] Starting MR pipeline: {exposure} -> {outcome}")
     print(f"[MR] {len(instruments)} instruments loaded ({'demo/cached' if args.demo else 'user-provided'})")
 
-    run_pipeline(instruments, exposure, outcome, output_dir, demo=args.demo)
+    instruments_path = Path(args.instruments) if args.instruments else None
+    run_pipeline(instruments, exposure, outcome, output_dir, demo=args.demo, instruments_path=instruments_path)
 
 
 if __name__ == "__main__":

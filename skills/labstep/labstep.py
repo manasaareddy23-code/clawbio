@@ -26,6 +26,16 @@ from pathlib import Path
 SKILL_DIR = Path(__file__).resolve().parent
 DEMO_DIR = SKILL_DIR / "demo"
 
+_PROJECT_ROOT = SKILL_DIR.parents[1]
+if str(_PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PROJECT_ROOT))
+
+from clawbio.common.reproducibility import (  # noqa: E402
+    ReproCommand,
+    ReproPath,
+    write_portable_commands_sh,
+)
+
 DISCLAIMER = (
     "*ClawBio is a research and educational tool. It is not a medical device "
     "and does not provide clinical diagnoses. Consult a healthcare professional "
@@ -210,7 +220,7 @@ _PROJECT_ROOT = SKILL_DIR.parent.parent
 
 
 def _write_reproducibility(output_dir: Path, label: str) -> None:
-    """Write environment.yml and commands.sh to output_dir/reproducibility/."""
+    """Write environment.yml, commands.sh, and REPLAY.md to output_dir/reproducibility/."""
     repro = output_dir / "reproducibility"
     repro.mkdir(parents=True, exist_ok=True)
 
@@ -229,15 +239,25 @@ def _write_reproducibility(output_dir: Path, label: str) -> None:
     )
     (repro / "environment.yml").write_text(env_yml, encoding="utf-8")
 
-    import shlex
-    cmd = " ".join(shlex.quote(a) for a in sys.argv)
-    commands_sh = (
-        "#!/usr/bin/env bash\n"
-        f"# Generated: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}\n"
-        f"# Skill: labstep  label: {label}\n\n"
-        f"{cmd}\n"
+    # Reconstruct args: skip script path (argv[0]), use --demo for demo runs
+    argv_tail = sys.argv[1:]
+    args: list[str | ReproPath] = []
+    i = 0
+    while i < len(argv_tail):
+        arg = argv_tail[i]
+        if arg in ("--output", "-o") and i + 1 < len(argv_tail):
+            args += ["--output", ReproPath(output_dir, anchor="output_dir")]
+            i += 2
+        else:
+            args.append(arg)
+            i += 1
+
+    cmd = ReproCommand(
+        script_path=Path("skills/labstep/labstep.py"),
+        args=args,
+        comment=f"Replay this ClawBio labstep run ({label})",
     )
-    (repro / "commands.sh").write_text(commands_sh, encoding="utf-8")
+    write_portable_commands_sh(output_dir, cmd, repo_root=_PROJECT_ROOT)
 
 
 def _write_output(output_dir: Path, content: str, label: str = "report") -> None:

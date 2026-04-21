@@ -14,6 +14,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from lit_synthesizer import (
     DEMO_PAPERS,
+    MAX_RESULTS,
     build_citation_graph,
     generate_report,
 )
@@ -73,7 +74,7 @@ class TestGenerateReport:
         with tempfile.TemporaryDirectory() as tmpdir:
             out = Path(tmpdir)
             graph = build_citation_graph(DEMO_PAPERS)
-            generate_report("CRISPR", DEMO_PAPERS, graph, out)
+            generate_report("CRISPR", DEMO_PAPERS, graph, out, is_demo=True)
             assert (out / "report.md").exists()
 
     def test_creates_results_json(self):
@@ -101,10 +102,17 @@ class TestGenerateReport:
         with tempfile.TemporaryDirectory() as tmpdir:
             out = Path(tmpdir)
             graph = build_citation_graph(DEMO_PAPERS)
-            generate_report("CRISPR", DEMO_PAPERS, graph, out)
+            generate_report("CRISPR", DEMO_PAPERS, graph, out, is_demo=True)
             assert (out / "reproducibility" / "commands.sh").exists()
             assert (out / "reproducibility" / "environment.yml").exists()
             assert (out / "reproducibility" / "checksums.sha256").exists()
+
+            commands_text = (out / "reproducibility" / "commands.sh").read_text()
+            assert '_clawbio_resolve_script' in commands_text
+            assert '"$REPO_ROOT/skills/lit-synthesizer/lit_synthesizer.py"' in commands_text
+            assert '--demo' in commands_text
+            assert '"$OUTPUT_DIR"' in commands_text
+            assert str(out) not in commands_text
 
     def test_results_json_is_valid(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -155,6 +163,31 @@ class TestGenerateReport:
             graph = build_citation_graph([])
             generate_report("empty query", [], graph, out)
             assert (out / "report.md").exists()
+
+    def test_commands_sh_includes_max_in_non_demo(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out = Path(tmpdir)
+            graph = build_citation_graph(DEMO_PAPERS)
+            generate_report("CRISPR", DEMO_PAPERS, graph, out, is_demo=False, max_results=20)
+            cmd = (out / "reproducibility" / "commands.sh").read_text()
+            # Each token is on its own line with a backslash continuation
+            assert "--max \\\n  20 \\" in cmd
+
+    def test_commands_sh_max_default_is_serialized(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out = Path(tmpdir)
+            graph = build_citation_graph(DEMO_PAPERS)
+            generate_report("CRISPR", DEMO_PAPERS, graph, out, is_demo=False)
+            cmd = (out / "reproducibility" / "commands.sh").read_text()
+            assert f"--max \\\n  {MAX_RESULTS} \\" in cmd
+
+    def test_commands_sh_demo_excludes_max(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out = Path(tmpdir)
+            graph = build_citation_graph(DEMO_PAPERS)
+            generate_report("CRISPR", DEMO_PAPERS, graph, out, is_demo=True)
+            cmd = (out / "reproducibility" / "commands.sh").read_text()
+            assert "--max" not in cmd
 
 
 # ── Demo data integrity tests ──────────────────────────────────────────────────
